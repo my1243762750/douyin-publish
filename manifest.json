@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Douyin Publish Filter",
+  "version": "1.0.0",
+  "description": "Filter Douyin videos by publish time and collect matches.",
+  "action": {
+    "default_title": "Douyin Publish Filter",
+    "default_popup": "popup.html"
+  },
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.douyin.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.douyin.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
+
+
