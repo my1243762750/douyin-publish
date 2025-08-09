@@ -24,6 +24,18 @@
           <label>切换间隔（秒）：</label>
           <input id="delayInput" type="number" min="0" value="3" />
         </div>
+        <div class="row">
+          <label>排序：</label>
+          <select id="sortSelect">
+            <option value="time-asc">时间（越近越前）</option>
+            <option value="like-desc">点赞（高→低）</option>
+            <option value="comment-desc">评论（高→低）</option>
+            <option value="favorite-desc">收藏（高→低）</option>
+            <option value="share-desc">转发（高→低）</option>
+            <option value="added-asc">加入顺序（先加入→后加入）</option>
+            <option value="added-desc">加入顺序（后加入→先加入）</option>
+          </select>
+        </div>
         <div class="row buttons">
           <button id="startBtn">开始</button>
           <button id="stopBtn" class="secondary">停止</button>

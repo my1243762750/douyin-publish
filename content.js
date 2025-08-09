@@ -35,19 +35,33 @@ function getVideoDescription() {
   const videoContainer = getVideoRootContainer();
   if (!videoContainer) return { text: null, tags: [] };
 
-  const descContainer = videoContainer.querySelector('[data-e2e="video-desc"]');
+  const descContainer =
+    videoContainer.querySelector('[data-e2e="video-desc"]') ||
+    videoContainer.querySelector('.video-description');
   if (!descContainer) return { text: null, tags: [] };
 
-  const textNodes = Array.from(descContainer.childNodes)
-    .filter((node) => node.nodeType === Node.TEXT_NODE)
-    .map((node) => node.textContent.trim())
-    .filter((text) => text);
-  const fullText = textNodes.join(' ');
+  // Prefer the inner content wrapper to avoid capturing the "展开" button
+  const primaryTextEl =
+    descContainer.querySelector('.pQBVl0z4') ||
+    descContainer.querySelector('.HGWtaPTo') ||
+    null;
 
+  let fullText = null;
+  if (primaryTextEl) {
+    fullText = primaryTextEl.textContent.trim();
+  } else {
+    // Clone and strip known non-text UI elements (buttons/expanders), then read textContent
+    const clone = descContainer.cloneNode(true);
+    clone.querySelectorAll('button, [role="button"], .GGLE7S6i').forEach((el) => el.remove());
+    fullText = (clone.textContent || '').trim();
+  }
+  if (!fullText) fullText = null;
+
+  // Tags: anchors with text starting with '#'
   const tagElements = descContainer.querySelectorAll('a');
   const tags = Array.from(tagElements)
-    .filter((tag) => tag.textContent.includes('#'))
-    .map((tag) => tag.textContent.trim());
+    .map((a) => (a.textContent || '').trim())
+    .filter((t) => t.startsWith('#'));
 
   return { text: fullText, tags };
 }
@@ -96,14 +110,11 @@ function getVideoAllInfo() {
   };
 }
 
-function isPublishedWithin(num, unit) {
-  const publishTimeText = getPublishTime();
+function computeMinutesAgo(publishTimeText) {
   if (!publishTimeText) return null;
-
   let minutesAgo = null;
   const now = new Date();
   const currentYear = now.getFullYear();
-
   const dateMatch = publishTimeText.match(/^(\d+)月(\d+)日$/);
   if (dateMatch) {
     const month = parseInt(dateMatch[1], 10) - 1;
@@ -113,32 +124,22 @@ function isPublishedWithin(num, unit) {
     const dayDiff = Math.floor(timeDiff / (1000 * 60 * 60 * 24));
     minutesAgo = dayDiff * 1440;
   }
-
   const relativeMatch = publishTimeText.match(/^(\d+)\s*(分钟前|小时前|天前|周前)$/);
   if (relativeMatch) {
     const value = parseInt(relativeMatch[1], 10);
     const timeUnit = relativeMatch[2];
-    const unitMap = {
-      分钟前: 1,
-      小时前: 60,
-      天前: 1440,
-      周前: 10080,
-    };
+    const unitMap = { 分钟前: 1, 小时前: 60, 天前: 1440, 周前: 10080 };
     minutesAgo = value * unitMap[timeUnit];
   }
+  if (publishTimeText === '刚刚') minutesAgo = 1;
+  return minutesAgo;
+}
 
-  if (publishTimeText === '刚刚') {
-    minutesAgo = 1;
-  }
-
+function isPublishedWithin(num, unit) {
+  const publishTimeText = getPublishTime();
+  const minutesAgo = computeMinutesAgo(publishTimeText);
   if (minutesAgo === null) return null;
-
-  const targetUnitMap = {
-    minute: 1,
-    hour: 60,
-    day: 1440,
-    week: 10080,
-  };
+  const targetUnitMap = { minute: 1, hour: 60, day: 1440, week: 10080 };
   if (!targetUnitMap[unit]) return null;
   const targetMinutes = num * targetUnitMap[unit];
   return minutesAgo <= targetMinutes;
@@ -194,13 +195,19 @@ async function scanOnceAndMaybeRecord() {
 
   if (within) {
     const match = {
+      id: `${Date.now()}:${Math.random().toString(36).slice(2)}`,
       url: location.href,
       timestamp: Date.now(),
       authorName: info.author?.authorName || null,
       authorUrl: info.author?.authorUrl || null,
       publishTime: info.publishTime || null,
+      minutesAgo: computeMinutesAgo(info.publishTime) ?? null,
       descriptionText: info.description?.text || null,
       tags: info.description?.tags || [],
+      likeCount: info.interactions?.likeCount || null,
+      commentCount: info.interactions?.commentCount || null,
+      favoriteCount: info.interactions?.favoriteCount || null,
+      shareCount: info.interactions?.shareCount || null,
     };
     const key = buildItemKey(info);
     if (!lastMatchKeySet.has(key)) {
@@ -269,6 +276,26 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     chrome.storage.local.set({ douyinPublish_matches: [] }, () => {
       sendResponse({ ok: true });
     });
+    return true; // async
+  }
+
+  if (message.type === 'UPDATE_CONFIG') {
+    const { num, unit, delaySeconds } = message.payload || {};
+    if (typeof num === 'number' && !Number.isNaN(num) && num > 0) currentConfig.num = num;
+    if (typeof unit === 'string') currentConfig.unit = unit;
+    if (typeof delaySeconds === 'number' && !Number.isNaN(delaySeconds) && delaySeconds >= 0) {
+      currentConfig.delaySeconds = delaySeconds;
+    }
+    sendResponse({ ok: true, currentConfig });
+    return;
+  }
+
+  if (message.type === 'RECHECK') {
+    // Re-run the match once with current configuration, without navigating
+    (async () => {
+      const result = await scanOnceAndMaybeRecord();
+      sendResponse({ ok: true, result });
+    })();
     return true; // async
   }
 
