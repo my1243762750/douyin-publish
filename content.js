@@ -254,12 +254,20 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || !message.type) return;
 
   if (message.type === 'START') {
-    const { num, unit, delaySeconds } = message.payload || {};
-    currentConfig = {
-      num: Number(num) || 1,
-      unit: unit || 'day',
-      delaySeconds: Number(delaySeconds) || 3,
-    };
+    // If payload is provided, merge into currentConfig; otherwise keep existing
+    if (message.payload && typeof message.payload === 'object') {
+      const { num, unit, delaySeconds } = message.payload;
+      const allowedUnits = { minute: 1, hour: 1, day: 1, week: 1 };
+      if (typeof num === 'number' && !Number.isNaN(num) && num > 0) {
+        currentConfig.num = num;
+      }
+      if (typeof unit === 'string' && allowedUnits[unit]) {
+        currentConfig.unit = unit;
+      }
+      if (typeof delaySeconds === 'number' && !Number.isNaN(delaySeconds) && delaySeconds >= 0) {
+        currentConfig.delaySeconds = delaySeconds;
+      }
+    }
     if (!isScanning) scanLoop();
     sendResponse({ ok: true, isScanning: true, currentConfig });
     return; // sync response ok
