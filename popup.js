@@ -25,7 +25,6 @@ function renderList(items) {
       <div class="line"><span class="label">发布时间：</span>${escapeHtml(it.publishTime || '')}</div>
       <div class="meta-line">匹配已过：${elapsed}</div>
       <div class="line"><span class="label">描述：</span>${escapeHtml(it.descriptionText || '')}</div>
-      <div class="line"><span class="label">标签：</span><span class="tags">${tagsHtml}</span></div>
       <div class="stat-group">
         <div class="stat"><span class="k">点赞</span>${escapeHtml(it.likeCount ?? '')}</div>
         <div class="stat"><span class="k">评论</span>${escapeHtml(it.commentCount ?? '')}</div>
@@ -33,7 +32,6 @@ function renderList(items) {
         <div class="stat"><span class="k">转发</span>${escapeHtml(it.shareCount ?? '')}</div>
       </div>
       <div class="meta-line">受欢迎指数：<span class="popularity">${Number.isFinite(popularity) ? popularity.toFixed(2) : '—'}</span></div>
-      <div class="line"><span class="label">链接：</span><a target="_blank" href="${it.url}">打开视频</a></div>
     `;
     list.appendChild(li);
   }

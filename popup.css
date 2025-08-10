@@ -21,6 +21,8 @@ html, body {
 
 .container {
   padding: 14px 14px 10px;
+  overflow: hidden;
+  height: 560px;
 }
 
 h2 {
