@@ -63,6 +63,7 @@ input[type=number] {
 
 .buttons button {
   cursor: pointer;
+  font-size: 12px; /* 按钮字体更小 */
 }
 
 button#startBtn { background: var(--accent); color: #03170f; border-color: #0ea371; }
@@ -79,6 +80,12 @@ button#clearBtn.danger { background: var(--danger); color: #2a0b0b; border-color
 }
 
 h3 { font-size: 14px; margin: 0 0 8px 0; color: var(--muted); }
+
+.list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
 
 ul#resultList {
   list-style: none;
