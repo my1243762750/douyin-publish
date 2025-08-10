@@ -11,22 +11,25 @@
 
 html, body {
   width: 380px;
-  max-height: 600px;
+  /* max-height: 600px; */
   margin: 0;
   padding: 0;
   background: var(--bg);
   color: var(--text);
   font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Noto Sans, Ubuntu, Cantarell, Helvetica Neue, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+  font-size: 12px; /* 全局更小字号 */
 }
 
 .container {
   padding: 14px 14px 10px;
   overflow: hidden;
   height: 560px;
+  display: flex;
+  flex-direction: column;
 }
 
 h2 {
-  font-size: 16px;
+  font-size: 14px;
   margin: 0 0 10px 0;
 }
 
@@ -34,19 +37,19 @@ h2 {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 10px;
+  padding: 8px;
 }
 
 .row {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 10px;
 }
 
 label {
   min-width: 96px;
   color: var(--muted);
+  font-size: 12px;
 }
 
 input, select, button {
@@ -55,6 +58,7 @@ input, select, button {
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 6px 8px;
+  font-size: 12px;
 }
 
 input[type=number] {
@@ -63,7 +67,7 @@ input[type=number] {
 
 .buttons button {
   cursor: pointer;
-  font-size: 12px; /* 按钮字体更小 */
+  font-size: 11px; /* 更小字体 */
 }
 
 button#startBtn { background: var(--accent); color: #03170f; border-color: #0ea371; }
@@ -71,20 +75,41 @@ button#stopBtn.secondary { background: var(--secondary); color: #071427; border-
 button#clearBtn.danger { background: var(--danger); color: #2a0b0b; border-color: #d43a3a; }
 
 .status {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--muted);
 }
 
 .list {
   margin-top: 12px;
+  flex: 1;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
-h3 { font-size: 14px; margin: 0 0 8px 0; color: var(--muted); }
+h3 { font-size: 12px; margin: 0 0 8px 0; color: var(--muted); }
 
 .list-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.list-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.list-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.list-actions button {
+  font-size: 11px; /* 更小字体 */
+  padding: 4px 6px; /* 更紧凑 */
 }
 
 ul#resultList {
@@ -94,7 +119,7 @@ ul#resultList {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 360px;
+  flex: 1;
   overflow: auto;
 }
 
@@ -106,7 +131,7 @@ ul#resultList {
   position: relative;
 }
 
-.item .line { font-size: 12px; margin: 2px 0; }
+.item .line { font-size: 11px; margin: 2px 0; }
 .item .label { color: var(--muted); margin-right: 6px; }
 .item a { color: var(--secondary); text-decoration: none; }
 .item .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
@@ -130,10 +155,10 @@ ul#resultList {
   flex-wrap: wrap;
   margin-top: 4px;
 }
-.stat { font-size: 12px; color: #cbd5e1; }
+.stat { font-size: 11px; color: #cbd5e1; }
 .stat .k { color: var(--muted); margin-right: 4px; }
 
-.meta-line { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.meta-line { font-size: 11px; color: var(--muted); margin-top: 4px; }
 .popularity { font-weight: 600; color: #eab308; }
 
 

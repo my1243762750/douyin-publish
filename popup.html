@@ -36,17 +36,19 @@
             <option value="popularity-desc">受欢迎指数（高→低）</option>
           </select>
         </div>
-        <div class="row buttons">
-          <button id="startBtn">开始</button>
-          <button id="stopBtn" class="secondary">停止</button>
-          <button id="clearBtn" class="danger">清空列表</button>
-        </div>
       </div>
 
       <div class="list">
         <div class="list-header">
-          <h3>匹配结果</h3>
-          <div class="status" id="statusText">状态：未开始</div>
+          <div class="list-left">
+            <div>匹配结果</div>
+            <div class="status" id="statusText">状态：未开始</div>
+          </div>
+          <div class="list-actions">
+            <button id="startBtn">开始</button>
+            <button id="stopBtn" class="secondary">停止</button>
+            <button id="clearBtn" class="danger">清空</button>
+          </div>
         </div>
         <ul id="resultList"></ul>
       </div>
