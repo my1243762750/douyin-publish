@@ -93,6 +93,13 @@ function computeElapsedSinceMatch(item) {
   return `${days} 天`;
 }
 
+function computeElapsedMinutesSinceMatch(item) {
+  const matchedAt = item?.matchedAt || item?.timestamp;
+  if (!matchedAt) return Number.POSITIVE_INFINITY;
+  const diffMs = Date.now() - matchedAt;
+  return Math.max(0, Math.floor(diffMs / 60000));
+}
+
 // Popularity: weighted per-minute growth potential using snapshot values at the time of match.
 // Formula: score = (w1*like + w2*favorite + w3*share + w4*comment) / max(1, minutesSincePublish)
 // Weights default: like=1.0, favorite=0.8, share=1.2, comment=0.6
@@ -114,10 +121,15 @@ function sortItems(items, sortKey) {
   const arr = [...(items || [])];
   switch (sortKey) {
     case 'time-asc':
-      // Prefer minutesAgo (smaller means更近). Fallback to timestamp.
+      // Sort by (发布时间分钟数 + 匹配已过分钟数) — both as of now.
+      // 当前发布时间分钟数 ≈ minutesAgo(匹配时) + 匹配已过分钟数
+      // 总和 = (minutesAgo + 匹配已过) = minutesAgo + 2 * 匹配已过(若用当前发布时间再加一次匹配已过)
+      // 依据用户描述，按两者和越小越靠前。
       arr.sort((a, b) => {
-        const ma = a.minutesAgo ?? Number.POSITIVE_INFINITY;
-        const mb = b.minutesAgo ?? Number.POSITIVE_INFINITY;
+        const ea = computeElapsedMinutesSinceMatch(a);
+        const eb = computeElapsedMinutesSinceMatch(b);
+        const ma = (a.minutesAgo ?? Number.POSITIVE_INFINITY) + 2 * ea;
+        const mb = (b.minutesAgo ?? Number.POSITIVE_INFINITY) + 2 * eb;
         if (ma !== mb) return ma - mb;
         return (a.timestamp || 0) - (b.timestamp || 0);
       });
