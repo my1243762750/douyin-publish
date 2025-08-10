@@ -198,6 +198,7 @@ async function scanOnceAndMaybeRecord() {
       id: `${Date.now()}:${Math.random().toString(36).slice(2)}`,
       url: location.href,
       timestamp: Date.now(),
+      matchedAt: Date.now(),
       authorName: info.author?.authorName || null,
       authorUrl: info.author?.authorUrl || null,
       publishTime: info.publishTime || null,
@@ -208,6 +209,13 @@ async function scanOnceAndMaybeRecord() {
       commentCount: info.interactions?.commentCount || null,
       favoriteCount: info.interactions?.favoriteCount || null,
       shareCount: info.interactions?.shareCount || null,
+      // Snapshot numeric values at match time, to compute popularity rate
+      metricsSnapshot: {
+        like: info.interactions?.likeCount || null,
+        comment: info.interactions?.commentCount || null,
+        favorite: info.interactions?.favoriteCount || null,
+        share: info.interactions?.shareCount || null,
+      },
     };
     const key = buildItemKey(info);
     if (!lastMatchKeySet.has(key)) {

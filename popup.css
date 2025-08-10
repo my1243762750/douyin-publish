@@ -124,4 +124,7 @@ ul#resultList {
 .stat { font-size: 12px; color: #cbd5e1; }
 .stat .k { color: var(--muted); margin-right: 4px; }
 
+.meta-line { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.popularity { font-weight: 600; color: #eab308; }
+
 

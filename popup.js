@@ -17,10 +17,13 @@ function renderList(items) {
     const li = document.createElement('li');
     li.className = 'item';
     const tagsHtml = (it.tags || []).map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join('');
+    const elapsed = computeElapsedSinceMatch(it);
+    const popularity = computePopularity(it);
     li.innerHTML = `
       <button class="remove" data-id="${it.id || ''}" data-url="${it.url || ''}" data-ts="${it.timestamp || ''}">移除</button>
       <div class="line"><span class="label">作者：</span>${escapeHtml(it.authorName || '')} ${it.authorUrl ? `(<a target=\"_blank\" href=\"${it.authorUrl}\">主页</a>)` : ''}</div>
       <div class="line"><span class="label">发布时间：</span>${escapeHtml(it.publishTime || '')}</div>
+      <div class="meta-line">匹配已过：${elapsed}</div>
       <div class="line"><span class="label">描述：</span>${escapeHtml(it.descriptionText || '')}</div>
       <div class="line"><span class="label">标签：</span><span class="tags">${tagsHtml}</span></div>
       <div class="stat-group">
@@ -29,6 +32,7 @@ function renderList(items) {
         <div class="stat"><span class="k">收藏</span>${escapeHtml(it.favoriteCount ?? '')}</div>
         <div class="stat"><span class="k">转发</span>${escapeHtml(it.shareCount ?? '')}</div>
       </div>
+      <div class="meta-line">受欢迎指数：<span class="popularity">${Number.isFinite(popularity) ? popularity.toFixed(2) : '—'}</span></div>
       <div class="line"><span class="label">链接：</span><a target="_blank" href="${it.url}">打开视频</a></div>
     `;
     list.appendChild(li);
@@ -49,7 +53,7 @@ function renderList(items) {
           filtered = filtered.filter((x) => !(x.url === url && x.timestamp === ts));
         }
         chrome.storage.local.set({ douyinPublish_matches: filtered }, () => {
-          renderList(filtered);
+          refreshFromStorage();
         });
       });
     });
@@ -76,6 +80,36 @@ function parseCount(raw) {
   return isNaN(n) ? null : n;
 }
 
+function computeElapsedSinceMatch(item) {
+  const matchedAt = item?.matchedAt || item?.timestamp;
+  if (!matchedAt) return '—';
+  const diffMs = Date.now() - matchedAt;
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return '刚刚';
+  if (mins < 60) return `${mins} 分钟`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} 小时`;
+  const days = Math.floor(hours / 24);
+  return `${days} 天`;
+}
+
+// Popularity: weighted per-minute growth potential using snapshot values at the time of match.
+// Formula: score = (w1*like + w2*favorite + w3*share + w4*comment) / max(1, minutesSincePublish)
+// Weights default: like=1.0, favorite=0.8, share=1.2, comment=0.6
+function computePopularity(item) {
+  const minutesSincePublish = item?.minutesAgo ?? null;
+  if (minutesSincePublish == null) return NaN;
+  const snap = item?.metricsSnapshot || {};
+  const like = parseCount(snap.like);
+  const fav = parseCount(snap.favorite);
+  const share = parseCount(snap.share);
+  const comment = parseCount(snap.comment);
+  const wLike = 1.0, wFav = 0.8, wShare = 1.2, wComment = 0.6;
+  const numerator = (wLike * (like || 0)) + (wFav * (fav || 0)) + (wShare * (share || 0)) + (wComment * (comment || 0));
+  const denom = Math.max(1, minutesSincePublish);
+  return numerator / denom;
+}
+
 function sortItems(items, sortKey) {
   const arr = [...(items || [])];
   switch (sortKey) {
@@ -87,6 +121,9 @@ function sortItems(items, sortKey) {
         if (ma !== mb) return ma - mb;
         return (a.timestamp || 0) - (b.timestamp || 0);
       });
+      break;
+    case 'popularity-desc':
+      arr.sort((a, b) => (computePopularity(b) || 0) - (computePopularity(a) || 0));
       break;
     case 'like-desc':
       arr.sort((a, b) => (parseCount(b.likeCount) || 0) - (parseCount(a.likeCount) || 0));
@@ -127,6 +164,13 @@ document.addEventListener('DOMContentLoaded', () => {
   // Listen for live updates
   chrome.runtime.onMessage.addListener((message) => {
     if (message && message.type === 'MATCH_ADDED') {
+      refreshFromStorage();
+    }
+  });
+
+  // Also update when storage changes (e.g., from other popup instances)
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.douyinPublish_matches) {
       refreshFromStorage();
     }
   });
@@ -226,6 +270,16 @@ document.addEventListener('DOMContentLoaded', () => {
         chrome.tabs.sendMessage(tab.id, { type: 'UPDATE_CONFIG', payload }, () => {});
       });
     });
+  });
+
+  // Periodically refresh elapsed timers
+  const REFRESH_INTERVAL_MS = 30000; // 30s
+  const timerId = setInterval(() => {
+    refreshFromStorage();
+  }, REFRESH_INTERVAL_MS);
+
+  window.addEventListener('unload', () => {
+    clearInterval(timerId);
   });
 });
 
