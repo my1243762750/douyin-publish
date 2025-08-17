@@ -20,6 +20,7 @@ function renderList(items) {
     const elapsed = computeElapsedSinceMatch(it);
     const popularity = computePopularity(it);
     li.innerHTML = `
+      <button class="copy" data-author="${escapeHtml(it.authorName || '')}">复制</button>
       <button class="remove" data-id="${it.id || ''}" data-url="${it.url || ''}" data-ts="${it.timestamp || ''}">移除</button>
       <div class="line"><span class="label">作者：</span>${escapeHtml(it.authorName || '')} ${it.authorUrl ? `(<a target=\"_blank\" href=\"${it.authorUrl}\">主页</a>)` : ''}</div>
       <div class="line"><span class="label">发布时间：</span>${escapeHtml(it.publishTime || '')}</div>
@@ -54,6 +55,35 @@ function renderList(items) {
           refreshFromStorage();
         });
       });
+    });
+  });
+
+  // Wire copy buttons
+  list.querySelectorAll('button.copy').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const author = btn.getAttribute('data-author') || '';
+      if (!author) return;
+      const original = btn.textContent;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(author);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = author;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+        btn.textContent = '已复制';
+        setTimeout(() => { btn.textContent = original; }, 1200);
+      } catch (_err) {
+        btn.textContent = '复制失败';
+        setTimeout(() => { btn.textContent = original; }, 1200);
+      }
     });
   });
 }
@@ -98,20 +128,19 @@ function computeElapsedMinutesSinceMatch(item) {
   return Math.max(0, Math.floor(diffMs / 60000));
 }
 
-// Popularity: weighted per-minute growth potential using snapshot values at the time of match.
-// Formula: score = (w1*like + w2*favorite + w3*share + w4*comment) / max(1, minutesSincePublish)
-// Weights default: like=1.0, favorite=0.8, share=1.2, comment=0.6
 function computePopularity(item) {
+  // Use minutes since publish only (from publish time snapshot), do NOT add matched elapsed
   const minutesSincePublish = item?.minutesAgo ?? null;
   if (minutesSincePublish == null) return NaN;
-  const snap = item?.metricsSnapshot || {};
-  const like = parseCount(snap.like);
-  const fav = parseCount(snap.favorite);
-  const share = parseCount(snap.share);
-  const comment = parseCount(snap.comment);
-  const wLike = 1.0, wFav = 0.8, wShare = 1.2, wComment = 0.6;
-  const numerator = (wLike * (like || 0)) + (wFav * (fav || 0)) + (wShare * (share || 0)) + (wComment * (comment || 0));
   const denom = Math.max(1, minutesSincePublish);
+
+  // Per-minute index: sum of interaction counts divided by minutes since publish
+  const snap = item?.metricsSnapshot || {};
+  const like = parseCount(snap.like) || 0;
+  const fav = parseCount(snap.favorite) || 0;
+  const share = parseCount(snap.share) || 0;
+  const comment = parseCount(snap.comment) || 0;
+  const numerator = like + fav + share + comment;
   return numerator / denom;
 }
 
