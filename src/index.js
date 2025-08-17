@@ -16,16 +16,36 @@ function getAuthorInfo() {
     const nameElement = videoContainer.querySelector('[data-e2e="feed-video-nickname"]');
     if (!nameElement) return { authorName: null, authorUrl: null };
 
-    // 处理逻辑：仅去除最前面的第一个@，其余保留（如"@@芳芳@"→"@芳芳@"，"@张三"→"张三"）
-    let rawName = nameElement.textContent.trim();
-    const processedName = rawName.startsWith('@') ? rawName.slice(1) : rawName;
+    // 名称可能由文本与<img alt>组成（例如纯表情作为名字），需递归拼接子节点文本与图片alt
+    function gatherNameFromNode(root) {
+        let result = '';
+        const nodes = Array.from(root.childNodes || []);
+        for (const node of nodes) {
+            if (node.nodeType === Node.TEXT_NODE) {
+                result += node.nodeValue || '';
+            } else if (node.nodeType === Node.ELEMENT_NODE) {
+                const el = node;
+                if (el.tagName === 'IMG') {
+                    const alt = el.getAttribute('alt') || '';
+                    result += alt;
+                } else {
+                    result += gatherNameFromNode(el);
+                }
+            }
+        }
+        return result;
+    }
+
+    let combined = gatherNameFromNode(nameElement).replace(/\s+/g, ' ').trim();
+    if (combined.startsWith('@')) combined = combined.slice(1).trim();
+    const processedName = combined;
 
     // 作者主页链接：容器内的头像链接
     const avatarContainer = videoContainer.querySelector('[data-e2e="video-avatar"]');
     const avatarLink = avatarContainer ? avatarContainer.querySelector('a') : null;
 
     return {
-        authorName: processedName, // 处理后的名称
+        authorName: processedName || null, // 处理后的名称
         authorUrl: avatarLink ? avatarLink.href : null
     };
 }

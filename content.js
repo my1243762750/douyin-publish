@@ -12,14 +12,35 @@ function getAuthorInfo() {
   const nameElement = videoContainer.querySelector('[data-e2e="feed-video-nickname"]');
   if (!nameElement) return { authorName: null, authorUrl: null };
 
-  let rawName = nameElement.textContent.trim();
-  const processedName = rawName.startsWith('@') ? rawName.slice(1) : rawName;
+  // Build name from text nodes + <img alt> (for emoji-as-name cases)
+  function gatherNameFromNode(root) {
+    let result = '';
+    const nodes = Array.from(root.childNodes || []);
+    for (const node of nodes) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        result += node.nodeValue || '';
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        const el = node;
+        if (el.tagName === 'IMG') {
+          const alt = el.getAttribute('alt') || '';
+          result += alt;
+        } else {
+          result += gatherNameFromNode(el);
+        }
+      }
+    }
+    return result;
+  }
+
+  let combined = gatherNameFromNode(nameElement).replace(/\s+/g, ' ').trim();
+  if (combined.startsWith('@')) combined = combined.slice(1).trim();
+  const processedName = combined;
 
   const avatarContainer = videoContainer.querySelector('[data-e2e="video-avatar"]');
   const avatarLink = avatarContainer ? avatarContainer.querySelector('a') : null;
 
   return {
-    authorName: processedName,
+    authorName: processedName || null,
     authorUrl: avatarLink ? avatarLink.href : null,
   };
 }
