@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
-  "name": "Douyin Publish Filter",
+  "name": "抖音新发布筛选器",
   "version": "1.0.0",
   "description": "Filter Douyin videos by publish time and collect matches.",
   "action": {
-    "default_title": "Douyin Publish Filter",
+    "default_title": "抖音新发布筛选器",
     "default_popup": "popup.html"
   },
+  
   "permissions": [
     "activeTab",
     "tabs",
