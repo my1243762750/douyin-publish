@@ -132,16 +132,37 @@ function computePopularity(item) {
   // Use minutes since publish only (from publish time snapshot), do NOT add matched elapsed
   const minutesSincePublish = item?.minutesAgo ?? null;
   if (minutesSincePublish == null) return NaN;
-  const denom = Math.max(1, minutesSincePublish);
+  const minutes = Math.max(1, minutesSincePublish);
 
-  // Per-minute index: sum of interaction counts divided by minutes since publish
+  // 获取各项指标数据
   const snap = item?.metricsSnapshot || {};
   const like = parseCount(snap.like) || 0;
   const fav = parseCount(snap.favorite) || 0;
   const share = parseCount(snap.share) || 0;
   const comment = parseCount(snap.comment) || 0;
-  const numerator = like + fav + share + comment;
-  return numerator / denom;
+
+  // 计算每分钟的指标值
+  const likePerMin = like / minutes;
+  const favPerMin = fav / minutes;
+  const commentPerMin = comment / minutes;
+  const sharePerMin = share / minutes;
+
+  // 标准化到0-10分制：
+  // 基准：10分钟100个赞 = 每分钟10个赞 = 满分10分
+  // 1. 点赞（主要指标，占80%）：每分钟10个赞 = 8分
+  // 2. 收藏（其次考量，占10%）：每分钟10个收藏 = 1分
+  // 3. 评论（最后考量，占5%）：每分钟10个评论 = 0.5分
+  // 4. 转发（最后考量，占5%）：每分钟10个转发 = 0.5分
+  
+  const likeScore = Math.min(likePerMin / 10 * 8, 8);        // 点赞最高8分
+  const favScore = Math.min(favPerMin / 10 * 1, 1);            // 收藏最高1分
+  const commentScore = Math.min(commentPerMin / 10 * 0.5, 0.5); // 评论最高0.5分
+  const shareScore = Math.min(sharePerMin / 10 * 0.5, 0.5);   // 转发最高0.5分
+
+  const popularity = likeScore + favScore + commentScore + shareScore;
+  
+  // 确保结果在0-10分之间
+  return Math.min(Math.max(popularity, 0), 10);
 }
 
 function sortItems(items, sortKey) {
