@@ -173,12 +173,94 @@ function getActiveScrollContainer() {
 }
 
 function switchToNextVideo() {
-  const validContainer = getActiveScrollContainer();
-  if (!validContainer) return false;
-  const nextArrow = validContainer.querySelector('[data-e2e="video-switch-next-arrow"]');
-  if (!nextArrow) return false;
-  nextArrow.click();
-  return true;
+  // 方法1: 使用键盘下箭头键（优先，更接近原箭头点击行为）
+  try {
+    // 确保页面有焦点
+    if (document.activeElement && document.activeElement !== document.body) {
+      document.activeElement.focus();
+    } else {
+      document.body.focus();
+    }
+    
+    // 获取视频容器或body作为事件目标
+    const validContainer = getActiveScrollContainer();
+    const targetElement = validContainer || document.body;
+    
+    // 创建并分发键盘下箭头键事件（模拟真实按键）
+    const keyDownEvent = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      code: 'ArrowDown',
+      keyCode: 40,
+      which: 40,
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      composed: true
+    });
+    
+    const keyUpEvent = new KeyboardEvent('keyup', {
+      key: 'ArrowDown',
+      code: 'ArrowDown',
+      keyCode: 40,
+      which: 40,
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      composed: true
+    });
+    
+    // 先触发keydown，再触发keyup（模拟真实按键顺序）
+    const keyDownResult = targetElement.dispatchEvent(keyDownEvent);
+    const keyUpResult = targetElement.dispatchEvent(keyUpEvent);
+    
+    // 如果事件被取消，说明可能被拦截，尝试滚动方式
+    if (!keyDownResult || !keyUpResult) {
+      throw new Error('键盘事件被取消');
+    }
+    
+    return true;
+  } catch (error) {
+    console.warn('键盘事件模拟失败，尝试滚动方式:', error);
+    
+    // 方法2: 如果键盘事件失败，使用滚动方式
+    try {
+      const validContainer = getActiveScrollContainer();
+      if (!validContainer) {
+        // 如果没有找到容器，尝试滚动window
+        const currentScrollTop = window.scrollY || document.documentElement.scrollTop;
+        const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
+        window.scrollTo({
+          top: currentScrollTop + viewportHeight,
+          behavior: 'smooth'
+        });
+        return true;
+      }
+      
+      // 获取当前滚动位置
+      const currentScrollTop = validContainer.scrollTop || 0;
+      const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
+      const containerHeight = validContainer.clientHeight || viewportHeight;
+      
+      // 向下滚动一个容器高度
+      const scrollAmount = containerHeight;
+      const targetScrollTop = currentScrollTop + scrollAmount;
+      
+      // 平滑滚动到目标位置
+      if (validContainer.scrollTo) {
+        validContainer.scrollTo({
+          top: targetScrollTop,
+          behavior: 'smooth'
+        });
+      } else {
+        validContainer.scrollTop = targetScrollTop;
+      }
+      
+      return true;
+    } catch (scrollError) {
+      console.warn('滚动方式也失败:', scrollError);
+      return false;
+    }
+  }
 }
 
 // ===================== Scanning loop state =====================
