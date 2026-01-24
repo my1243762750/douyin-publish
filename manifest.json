@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "抖音新发布筛选器",
+  "name": "FreshDouyin",
   "version": "1.0.0",
-  "description": "Filter Douyin videos by publish time and collect matches.",
+  "description": "Discover and collect newly published Douyin videos with download support.",
   "action": {
-    "default_title": "抖音新发布筛选器",
+    "default_title": "FreshDouyin",
     "default_popup": "popup.html"
   },
   
