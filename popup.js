@@ -21,6 +21,9 @@ function renderList(items) {
     const popularity = computePopularity(it);
     li.innerHTML = `
       <div class="item-header">
+        <div class="line author-line">
+          <span class="label">作者：</span>${escapeHtml(it.authorName || '')} ${it.authorUrl ? `<a target="_blank" href="${it.authorUrl}">主页</a>` : ''}
+        </div>
         <div class="item-buttons">
           <button class="action-btn download" data-url="${it.url || ''}" data-vid="${it.vid || ''}" data-author="${escapeHtml(it.authorName || '')}" title="下载">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -45,17 +48,18 @@ function renderList(items) {
           </button>
         </div>
       </div>
-      <div class="line"><span class="label">作者：</span>${escapeHtml(it.authorName || '')} ${it.authorUrl ? `<a target="_blank" href="${it.authorUrl}">主页</a>` : ''}</div>
-      <div class="line"><span class="label">发布时间：</span>${escapeHtml(it.publishTime || '')}</div>
-      <div class="meta-line">匹配已过：${elapsed}</div>
-      <div class="line"><span class="label">描述：</span>${escapeHtml(it.descriptionText || '')}</div>
-      <div class="stat-group">
+      <div class="line"><span class="label">发布时间：</span><span class="content">${escapeHtml(it.publishTime || '')}</span></div>
+      <div class="line"><span class="label">匹配已过：</span><span class="content">${elapsed}</span></div>
+      <!-- 描述已隐藏 -->
+      <!-- <div class="line"><span class="label">描述：</span>${escapeHtml(it.descriptionText || '')}</div> -->
+      <!-- 统计信息已隐藏 -->
+      <!-- <div class="stat-group">
         <div class="stat"><span class="k">点赞</span>${escapeHtml(it.likeCount ?? '')}</div>
         <div class="stat"><span class="k">评论</span>${escapeHtml(it.commentCount ?? '')}</div>
         <div class="stat"><span class="k">收藏</span>${escapeHtml(it.favoriteCount ?? '')}</div>
         <div class="stat"><span class="k">转发</span>${escapeHtml(it.shareCount ?? '')}</div>
-      </div>
-      <div class="meta-line">受欢迎指数：<span class="popularity">${Number.isFinite(popularity) ? popularity.toFixed(2) : '—'}</span></div>
+      </div> -->
+      <div class="line"><span class="label">受欢迎指数：</span><span class="content popularity">${Number.isFinite(popularity) ? popularity.toFixed(2) : '—'}</span><span class="stars">${generateStars(popularity)}</span></div>
     `;
     list.appendChild(li);
   }
@@ -281,6 +285,41 @@ function computePopularity(item) {
   return Math.min(Math.max(popularity, 0), 10);
 }
 
+// 根据受欢迎指数生成星星评分HTML，包含颜色渐变效果
+function generateStars(popularity) {
+  if (!Number.isFinite(popularity)) return '';
+  // 将10分制转换为5星制（每2分对应1颗星）
+  const stars = Math.round(popularity / 2);
+  
+  // 实现从蓝色(#60a5fa)到紫色(#a78bfa)的渐变
+  // popularity值范围是0-10，0对应蓝色，10对应紫色
+  const normalized = popularity / 10;
+  
+  // 蓝色RGB: 96, 165, 250
+  // 紫色RGB: 167, 139, 250
+  const r = Math.round(96 + normalized * (167 - 96));
+  const g = Math.round(165 + normalized * (139 - 165));
+  const b = 250; // 蓝色和紫色的蓝色分量相同
+  const color = `rgb(${r}, ${g}, ${b})`;
+  
+  let html = `<span class="stars" style="color: ${color};">`;
+  for (let i = 1; i <= 5; i++) {
+    if (i <= stars) {
+      // 实心星星
+      html += `<svg class="star filled" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+      </svg>`;
+    } else {
+      // 空心星星
+      html += `<svg class="star" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+      </svg>`;
+    }
+  }
+  html += '</span>';
+  return html;
+}
+
 function sortItems(items, sortKey) {
   const arr = [...(items || [])];
   switch (sortKey) {
@@ -352,11 +391,29 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // Restore last used config from storage
-  chrome.storage.local.get({ douyinPublish_lastConfig: { num: 3, unit: 'hour', delaySeconds: 3 }, douyinPublish_sortKey: 'time-asc' }, (data) => {
+  chrome.storage.local.get({ douyinPublish_lastConfig: { num: 3, unit: 'hour', delaySeconds: 3, delayUnit: 'second' }, douyinPublish_sortKey: 'time-asc' }, (data) => {
     const cfg = data.douyinPublish_lastConfig || {};
     document.getElementById('numInput').value = cfg.num ?? 3;
     document.getElementById('unitSelect').value = cfg.unit || 'hour';
     document.getElementById('delayInput').value = cfg.delaySeconds ?? 3;
+    // 初始化延迟单位选择
+    const delayUnitSelect = document.getElementById('delayUnitSelect');
+    if (delayUnitSelect) {
+      // 根据保存的秒数自动推断单位
+      const delaySeconds = cfg.delaySeconds ?? 3;
+      let defaultUnit = cfg.delayUnit || 'second';
+      if (delaySeconds >= 3600) {
+        defaultUnit = 'hour';
+        document.getElementById('delayInput').value = Math.floor(delaySeconds / 3600);
+      } else if (delaySeconds >= 60) {
+        defaultUnit = 'minute';
+        document.getElementById('delayInput').value = Math.floor(delaySeconds / 60);
+      } else {
+        defaultUnit = 'second';
+        document.getElementById('delayInput').value = delaySeconds;
+      }
+      delayUnitSelect.value = defaultUnit;
+    }
     const sortInitial = data.douyinPublish_sortKey || 'time-asc';
     const sortSelect = document.getElementById('sortSelect');
     if (sortSelect) sortSelect.value = sortInitial;
@@ -382,9 +439,26 @@ document.addEventListener('DOMContentLoaded', () => {
       // Update current config before starting
       const num = Number(document.getElementById('numInput').value);
       const unit = document.getElementById('unitSelect').value;
-      const delaySeconds = Number(document.getElementById('delayInput').value);
+      const delayValue = Number(document.getElementById('delayInput').value);
+      const delayUnit = document.getElementById('delayUnitSelect').value;
+      
+      // 将延迟值转换为秒
+      let delaySeconds = delayValue;
+      switch (delayUnit) {
+        case 'minute':
+          delaySeconds = delayValue * 60;
+          break;
+        case 'hour':
+          delaySeconds = delayValue * 3600;
+          break;
+        default: // second
+          delaySeconds = delayValue;
+      }
+      
       const payload = { num, unit, delaySeconds };
-      chrome.storage.local.set({ douyinPublish_lastConfig: payload });
+      // 保存配置，包括延迟单位
+      const configToSave = { num, unit, delaySeconds, delayUnit };
+      chrome.storage.local.set({ douyinPublish_lastConfig: configToSave });
       chrome.tabs.sendMessage(tab.id, { type: 'UPDATE_CONFIG', payload }, () => {});
 
       chrome.tabs.sendMessage(tab.id, { type: 'START' }, (res) => {
@@ -434,13 +508,34 @@ document.addEventListener('DOMContentLoaded', () => {
   const numEl = document.getElementById('numInput');
   const unitEl = document.getElementById('unitSelect');
   const delayEl = document.getElementById('delayInput');
-  [numEl, unitEl, delayEl].forEach((el) => {
+  const delayUnitEl = document.getElementById('delayUnitSelect');
+  
+  // 为所有相关元素添加事件监听器
+  [numEl, unitEl, delayEl, delayUnitEl].forEach((el) => {
     el.addEventListener('change', () => {
       const num = Number(document.getElementById('numInput').value);
       const unit = document.getElementById('unitSelect').value;
-      const delaySeconds = Number(document.getElementById('delayInput').value);
+      const delayValue = Number(document.getElementById('delayInput').value);
+      const delayUnit = document.getElementById('delayUnitSelect').value;
+      
+      // 将延迟值转换为秒
+      let delaySeconds = delayValue;
+      switch (delayUnit) {
+        case 'minute':
+          delaySeconds = delayValue * 60;
+          break;
+        case 'hour':
+          delaySeconds = delayValue * 3600;
+          break;
+        default: // second
+          delaySeconds = delayValue;
+      }
+      
       const payload = { num, unit, delaySeconds };
-      chrome.storage.local.set({ douyinPublish_lastConfig: payload });
+      // 保存配置，包括延迟单位
+      const configToSave = { num, unit, delaySeconds, delayUnit };
+      chrome.storage.local.set({ douyinPublish_lastConfig: configToSave });
+      
       getActiveTab((tab) => {
         if (!tab) return;
         chrome.tabs.sendMessage(tab.id, { type: 'UPDATE_CONFIG', payload }, () => {});
