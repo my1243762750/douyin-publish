@@ -22,7 +22,8 @@ function renderList(items) {
     li.innerHTML = `
       <button class="copy" data-author="${escapeHtml(it.authorName || '')}">复制</button>
       <button class="remove" data-id="${it.id || ''}" data-url="${it.url || ''}" data-ts="${it.timestamp || ''}">移除</button>
-      <div class="line"><span class="label">作者：</span>${escapeHtml(it.authorName || '')} ${it.authorUrl ? `(<a target=\"_blank\" href=\"${it.authorUrl}\">主页</a>)` : ''}</div>
+      <button class="download" data-url="${it.url || ''}" data-vid="${it.vid || ''}" data-author="${escapeHtml(it.authorName || '')}">下载</button>
+      <div class="line"><span class="label">作者：</span>${escapeHtml(it.authorName || '')} ${it.authorUrl ? `(<a target="_blank" href="${it.authorUrl}">主页</a>)` : ''}</div>
       <div class="line"><span class="label">发布时间：</span>${escapeHtml(it.publishTime || '')}</div>
       <div class="meta-line">匹配已过：${elapsed}</div>
       <div class="line"><span class="label">描述：</span>${escapeHtml(it.descriptionText || '')}</div>
@@ -82,6 +83,59 @@ function renderList(items) {
         setTimeout(() => { btn.textContent = original; }, 1200);
       } catch (_err) {
         btn.textContent = '复制失败';
+        setTimeout(() => { btn.textContent = original; }, 1200);
+      }
+    });
+  });
+
+  // Wire download buttons
+  list.querySelectorAll('button.download').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const original = btn.textContent;
+      const vid = btn.getAttribute('data-vid');
+      const author = btn.getAttribute('data-author');
+      
+      try {
+        btn.textContent = '下载中...';
+        btn.disabled = true;
+         
+        // 获取所有抖音标签页
+        chrome.tabs.query({ url: "https://www.douyin.com/*" }, (tabs) => {
+          if (!tabs || tabs.length === 0) {
+            btn.textContent = '请先打开抖音页面';
+            btn.disabled = false;
+            setTimeout(() => { btn.textContent = original; }, 1200);
+            return;
+          }
+          
+          // 找到当前活跃的抖音标签页，或者使用第一个抖音标签页
+          let targetTab = tabs.find(tab => tab.active);
+          if (!targetTab) {
+            targetTab = tabs[0];
+          }
+          
+          // 向目标标签页发送下载请求，同时传递vid和作者名称
+          chrome.tabs.sendMessage(targetTab.id, { type: 'DOWNLOAD', payload: { vid, authorName: author } }, (res) => {
+            if (chrome.runtime.lastError) {
+              console.error('下载消息发送失败:', chrome.runtime.lastError);
+              btn.textContent = '下载失败';
+              btn.disabled = false;
+              setTimeout(() => { btn.textContent = original; }, 1200);
+              return;
+            }
+            if (res && res.ok) {
+              btn.textContent = '已下载';
+            } else {
+              btn.textContent = '下载失败';
+            }
+            btn.disabled = false;
+            setTimeout(() => { btn.textContent = original; }, 1200);
+          });
+        });
+      } catch (_err) {
+        console.error('下载执行失败:', _err);
+        btn.textContent = '下载失败';
+        btn.disabled = false;
         setTimeout(() => { btn.textContent = original; }, 1200);
       }
     });

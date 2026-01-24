@@ -1,5 +1,480 @@
 // Douyin content script: parses current video info, checks publish time, and navigates
 
+// ===================== Video download functionality =====================
+
+// 【关键修复】统一圆环周长配置
+// 半径 r=42, 2 * PI * 42 ≈ 263.89
+const CIRCUMFERENCE = 263.89;
+
+// 存储视频资源URL的Map
+const videoResourcesMap = new Map();
+const downloadTasks = new Map();
+let downloadIdCounter = 0;
+
+// 下载队列和进度UI
+function createDownloadQueue() {
+  let queue = document.getElementById('douyin-download-queue');
+  if (!queue) {
+    queue = document.createElement('div');
+    queue.id = 'douyin-download-queue';
+    document.body.appendChild(queue);
+  }
+  return queue;
+}
+
+function createDownloadTaskItem(downloadId, fileName) {
+  const taskItem = document.createElement('div');
+  taskItem.className = 'download-task-item';
+  taskItem.innerHTML = `
+        <div class="task-progress">
+            <svg width="48" height="48" viewBox="0 0 48 48" class="task-circle">
+                <circle class="task-circle-bg" cx="24" cy="24" r="21" fill="none" stroke="rgba(255,255,255,0.1)" stroke-width="3" />
+                <circle data-circle-id="${downloadId}" class="task-circle-progress" cx="24" cy="24" r="21" fill="none" stroke="#3b82f6" stroke-width="3" stroke-linecap="round" stroke-dasharray="${CIRCUMFERENCE}" stroke-dashoffset="${CIRCUMFERENCE}" />
+            </svg>
+            <div class="task-circle-text" data-percentage-id="${downloadId}">0%</div>
+        </div>
+        
+        <div class="task-info">
+            <div class="task-filename" title="${fileName}">${fileName}</div>
+            <div class="task-status" data-status-id="${downloadId}">准备下载...</div>
+        </div>
+        
+        <button class="task-close-btn" data-close-id="${downloadId}" title="取消">✕</button>
+    `;
+  
+  const closeBtn = taskItem.querySelector(`[data-close-id="${downloadId}"]`);
+  if (closeBtn) {
+    closeBtn.addEventListener('click', () => removeDownloadTask(downloadId));
+  }
+  
+  return taskItem;
+}
+
+function createDownloadProgress(downloadId, fileName) {
+  const queue = createDownloadQueue();
+  const taskItem = createDownloadTaskItem(downloadId, fileName);
+  queue.appendChild(taskItem);
+  queue.classList.add('has-tasks');
+  
+  downloadTasks.set(downloadId, {
+    fileName,
+    percentage: 0,
+    status: 'downloading',
+    taskElement: taskItem
+  });
+  return downloadId;
+}
+
+function updateDownloadProgress(downloadId, percentage) {
+  const task = downloadTasks.get(downloadId);
+  if (!task) return;
+  
+  task.percentage = percentage;
+  const rounded = Math.round(percentage);
+  
+  const circle = task.taskElement.querySelector(`[data-circle-id="${downloadId}"]`);
+  const text = task.taskElement.querySelector(`[data-percentage-id="${downloadId}"]`);
+  const status = task.taskElement.querySelector(`[data-status-id="${downloadId}"]`);
+  
+  if (circle) {
+    const offset = CIRCUMFERENCE - (Math.min(percentage, 100) / 100 * CIRCUMFERENCE);
+    circle.style.strokeDashoffset = Math.max(0, offset);
+  }
+  
+  if (text) text.textContent = `${rounded}%`;
+  if (status) status.textContent = `正在下载...`;
+}
+
+function completeDownloadTask(downloadId) {
+  const task = downloadTasks.get(downloadId);
+  if (!task) return;
+  
+  task.status = 'completed';
+  
+  const statusText = task.taskElement.querySelector(`[data-status-id="${downloadId}"]`);
+  const circle = task.taskElement.querySelector(`[data-circle-id="${downloadId}"]`);
+  const text = task.taskElement.querySelector(`[data-percentage-id="${downloadId}"]`);
+
+  if (statusText) {
+    statusText.textContent = '下载完成';
+    statusText.style.color = '#4ade80';
+  }
+  
+  if (circle) {
+    circle.style.stroke = '#4ade80';
+    circle.style.strokeDashoffset = 0;
+    circle.style.filter = "drop-shadow(0 0 4px rgba(74, 222, 128, 0.6))";
+  }
+  
+  if (text) text.textContent = 'OK';
+  
+  setTimeout(() => {
+    if (task.taskElement) {
+      task.taskElement.classList.add('completed');
+      setTimeout(() => {
+        removeDownloadTask(downloadId);
+      }, 300);
+    }
+  }, 3000);
+}
+
+function removeDownloadTask(downloadId) {
+  const task = downloadTasks.get(downloadId);
+  if (!task) return;
+  if (task.taskElement) task.taskElement.remove();
+  downloadTasks.delete(downloadId);
+  const queue = document.getElementById('douyin-download-queue');
+  if (queue && queue.children.length === 0) {
+    queue.classList.remove('has-tasks');
+  }
+}
+
+// 获取文件扩展名
+function getExtension(contentType) {
+  if (contentType && contentType.includes('video/webm')) return '.webm';
+  if (contentType && contentType.includes('video/quicktime')) return '.mov';
+  return '.mp4';
+}
+
+// 下载Blob文件
+function downloadBlob(blob, fileName) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.style.display = 'none';
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 100);
+}
+
+// 核心下载函数
+async function videoDownload(url, name) {
+  if (url.startsWith('blob:')) {
+    const downloadId = `dl-${++downloadIdCounter}`;
+    createDownloadProgress(downloadId, name);
+    updateDownloadProgress(downloadId, 5); 
+    try {
+      const blob = await fetch(url).then(r => r.blob());
+      updateDownloadProgress(downloadId, 100);
+      downloadBlob(blob, name + '.mp4');
+      completeDownloadTask(downloadId);
+    } catch (e) {
+      console.error(e);
+      removeDownloadTask(downloadId);
+    }
+    return;
+  }
+
+  const downloadId = `dl-${++downloadIdCounter}`;
+  createDownloadProgress(downloadId, name);
+  updateDownloadProgress(downloadId, 0);
+
+  let extension = '.mp4';
+
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+    
+    extension = getExtension(response.headers.get('content-type'));
+    const contentLength = response.headers.get('content-length');
+    
+    // 估算大小 15MB
+    const total = contentLength ? parseInt(contentLength, 10) : (15 * 1024 * 1024);
+    
+    const reader = response.body.getReader();
+    const chunks = [];
+    let receivedLength = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      
+      chunks.push(value);
+      receivedLength += value.length;
+      
+      const percentage = Math.min((receivedLength / total) * 100, 99.5);
+      updateDownloadProgress(downloadId, percentage);
+    }
+
+    const blob = new Blob(chunks, { type: 'video/mp4' });
+    updateDownloadProgress(downloadId, 100);
+    
+    setTimeout(() => {
+      downloadBlob(blob, `${name}${extension}`);
+      completeDownloadTask(downloadId);
+    }, 300);
+
+  } catch (error) {
+    console.error('Download failed:', error);
+    const task = downloadTasks.get(downloadId);
+    if (task) {
+      const status = task.taskElement.querySelector(`[data-status-id="${downloadId}"]`);
+      const circle = task.taskElement.querySelector(`[data-circle-id="${downloadId}"]`);
+      if (status) {
+        status.textContent = '下载失败';
+        status.style.color = '#ff4d4f';
+      }
+      if (circle) circle.style.stroke = '#ff4d4f';
+      setTimeout(() => removeDownloadTask(downloadId), 3000);
+    }
+  }
+}
+
+// 样式注入
+function injectDownloadStyles() {
+  // 使用新ID，确保样式更新
+  if (document.getElementById('douyin-progress-styles-v3')) return;
+  
+  const style = document.createElement('style');
+  style.id = 'douyin-progress-styles-v3';
+  style.textContent = `
+        /* 动画定义 */
+        @keyframes taskSlideIn {
+            from { opacity: 0; transform: translateY(20px) scale(0.96); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        @keyframes taskFadeOut {
+            to { opacity: 0; transform: scale(0.95); }
+        }
+
+        /* 队列容器 */
+        #douyin-download-queue {
+            position: fixed;
+            bottom: 30px;
+            right: 30px;
+            z-index: 2147483647;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            pointer-events: none;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Roboto, sans-serif;
+            -webkit-font-smoothing: antialiased; 
+        }
+
+        #douyin-download-queue.has-tasks {
+            pointer-events: auto;
+        }
+
+        /* 任务卡片 */
+        .download-task-item {
+            background: rgba(22, 22, 24, 0.92);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 14px;
+            padding: 16px 20px;
+            box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.6);
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            pointer-events: auto;
+            animation: taskSlideIn 0.3s ease-out forwards;
+        }
+
+        .download-task-item.completed {
+            animation: taskFadeOut 0.3s ease-in forwards;
+        }
+
+        /* 进度环 */
+        .task-progress {
+            position: relative;
+            width: 48px;
+            height: 48px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .task-circle {
+            transform: rotate(-90deg);
+        }
+
+        .task-circle-progress {
+            transition: stroke-dashoffset 0.2s ease;
+        }
+
+        .task-circle-text {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 12px;
+            font-weight: 600;
+            color: #fff;
+            text-align: center;
+        }
+
+        /* 任务信息 */
+        .task-info {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .task-filename {
+            font-size: 14px;
+            font-weight: 500;
+            color: #fff;
+            line-height: 1.4;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            margin-bottom: 4px;
+        }
+
+        .task-status {
+            font-size: 12px;
+            color: rgba(255, 255, 255, 0.6);
+            line-height: 1.3;
+        }
+
+        /* 关闭按钮 */
+        .task-close-btn {
+            background: transparent;
+            border: none;
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 16px;
+            color: rgba(255, 255, 255, 0.4);
+            cursor: pointer;
+            transition: all 0.2s ease;
+            flex-shrink: 0;
+        }
+
+        .task-close-btn:hover {
+            background: rgba(255, 255, 255, 0.1);
+            color: #fff;
+        }
+    `;
+  document.head.appendChild(style);
+}
+
+function initVideoResources() {
+  try {
+    // 注入下载样式
+    injectDownloadStyles();
+    
+    chrome.runtime.sendMessage({ type: 'GET_VIDEO_RESOURCES' }, (resources) => {
+      if (chrome.runtime.lastError) return;
+      if (resources && Array.isArray(resources)) {
+        resources.forEach(url => {
+          videoResourcesMap.set(url, { timestamp: Date.now(), url: url });
+        });
+      }
+    });
+  } catch (e) {
+    // 忽略上下文错误
+  }
+}
+
+// 初始化视频资源
+initVideoResources();
+
+// 在页面加载完成后再次初始化
+window.addEventListener('load', () => {
+  setTimeout(initVideoResources, 1000);
+});
+
+// 监听页面URL变化，重新初始化资源
+let lastUrl = location.href;
+new MutationObserver(() => {
+  const currentUrl = location.href;
+  if (currentUrl !== lastUrl) {
+    lastUrl = currentUrl;
+    setTimeout(initVideoResources, 1000);
+  }
+}).observe(document, { subtree: true, childList: true });
+
+// 定期刷新视频资源
+setInterval(initVideoResources, 30000); // 每30秒刷新一次
+
+// 获取最佳质量的视频URL
+function getBestQualityUrl(urls) {
+  let maxBr = 0;
+  let bestUrl = urls[0];
+  urls.forEach(url => {
+    try {
+      const match = url.match(/[?&]br=(\d+)/);
+      if (match) {
+        const br = parseInt(match[1], 10);
+        if (br > maxBr) { maxBr = br; bestUrl = url; }
+      }
+    } catch (e) {}
+  });
+  return bestUrl;
+}
+
+// 获取当前活跃视频的源信息
+async function getDouyinActiveVideoSource() {
+  const activeContainer = document.querySelector('div[data-e2e="feed-active-video"]');
+  const vid = activeContainer?.getAttribute('data-e2e-vid');
+  
+  let targetUrl = null;
+  if (vid) {
+    const matched = Array.from(videoResourcesMap.keys()).filter(u => u.includes(vid));
+    if (matched.length) targetUrl = getBestQualityUrl(matched);
+  }
+  
+  if (!targetUrl && activeContainer) {
+    const videoEl = activeContainer.querySelector('video');
+    if (videoEl) {
+      const sources = videoEl.querySelectorAll('source');
+      for (let s of sources) {
+        if (s.src) { targetUrl = s.src; break; }
+      }
+      if (!targetUrl && videoEl.src) targetUrl = videoEl.src;
+    }
+  }
+
+  // 获取作者名称
+  const authorInfo = getAuthorInfo();
+  const authorName = authorInfo?.authorName || '抖音视频';
+
+  return {
+    url: targetUrl,
+    accountName: authorName
+  };
+}
+
+// 处理下载请求，支持传入vid和authorName参数
+async function handleDownload(vid = null, authorName = null) {
+  let targetUrl = null;
+  let accountName = authorName || '抖音视频';
+  
+  // 如果提供了vid，直接使用它查找资源
+  if (vid) {
+    const matched = Array.from(videoResourcesMap.keys()).filter(u => u.includes(vid));
+    if (matched.length) {
+      targetUrl = getBestQualityUrl(matched);
+    }
+  } 
+  // 否则使用当前活跃视频的源信息
+  else {
+    const downloadInfo = await getDouyinActiveVideoSource();
+    if (downloadInfo && downloadInfo.url) {
+      targetUrl = downloadInfo.url;
+      accountName = downloadInfo.accountName;
+    }
+  }
+  
+  if (targetUrl) {
+    // 使用作者名称作为文件名
+    const safeName = accountName.replace(/[\\/:*?"<>|]/g, '').trim().substring(0, 50);
+    // 调用新的下载函数
+    await videoDownload(targetUrl, safeName);
+    return true;
+  } else {
+    return false;
+  }
+}
+
 // ===================== Reused parsing helpers (from src/index.js) =====================
 function getVideoRootContainer() {
   return document.querySelector('[data-e2e="feed-active-video"]');
@@ -56,13 +531,13 @@ function getVideoDescription() {
   const videoContainer = getVideoRootContainer();
   if (!videoContainer) return { text: null, tags: [] };
 
-  const descContainer =
+  const descContainer = 
     videoContainer.querySelector('[data-e2e="video-desc"]') ||
     videoContainer.querySelector('.video-description');
   if (!descContainer) return { text: null, tags: [] };
 
   // Prefer the inner content wrapper to avoid capturing the "展开" button
-  const primaryTextEl =
+  const primaryTextEl = 
     descContainer.querySelector('.pQBVl0z4') ||
     descContainer.querySelector('.HGWtaPTo') ||
     null;
@@ -118,6 +593,7 @@ function getShareCount() {
 function getVideoAllInfo() {
   const videoContainer = getVideoRootContainer();
   if (!videoContainer) return null;
+  const vid = videoContainer.getAttribute('data-e2e-vid');
   return {
     author: getAuthorInfo(),
     publishTime: getPublishTime(),
@@ -128,6 +604,7 @@ function getVideoAllInfo() {
       favoriteCount: getFavoriteCount(),
       shareCount: getShareCount(),
     },
+    vid: vid || null,
   };
 }
 
@@ -312,6 +789,8 @@ async function scanOnceAndMaybeRecord() {
       commentCount: info.interactions?.commentCount || null,
       favoriteCount: info.interactions?.favoriteCount || null,
       shareCount: info.interactions?.shareCount || null,
+      // 保存vid用于后续下载
+      vid: info.vid || null,
       // Snapshot numeric values at match time, to compute popularity rate
       metricsSnapshot: {
         like: info.interactions?.likeCount || null,
@@ -422,6 +901,26 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     sendResponse({ ok: true, isScanning, currentConfig });
     return;
   }
+
+  // 处理下载请求
+  if (message.type === 'DOWNLOAD') {
+    (async () => {
+      const { vid, authorName } = message.payload || {};
+      const success = await handleDownload(vid, authorName);
+      sendResponse({ ok: success });
+    })();
+    return true; // async
+  }
+  
+  // 处理来自background的下载请求（点击插件图标）
+  if (message.action === 'download') {
+    handleDownload();
+    return true;
+  }
+
+  // 处理来自background的新视频资源
+  if (message.type === 'NEW_VIDEO_RESOURCE') {
+    videoResourcesMap.set(message.url, { timestamp: Date.now(), url: message.url });
+    return;
+  }
 });
-
-
