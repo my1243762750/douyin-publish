@@ -20,10 +20,32 @@ function renderList(items) {
     const elapsed = computeElapsedSinceMatch(it);
     const popularity = computePopularity(it);
     li.innerHTML = `
-      <button class="copy" data-author="${escapeHtml(it.authorName || '')}">复制</button>
-      <button class="remove" data-id="${it.id || ''}" data-url="${it.url || ''}" data-ts="${it.timestamp || ''}">移除</button>
-      <button class="download" data-url="${it.url || ''}" data-vid="${it.vid || ''}" data-author="${escapeHtml(it.authorName || '')}">下载</button>
-      <div class="line"><span class="label">作者：</span>${escapeHtml(it.authorName || '')} ${it.authorUrl ? `(<a target="_blank" href="${it.authorUrl}">主页</a>)` : ''}</div>
+      <div class="item-header">
+        <div class="item-buttons">
+          <button class="action-btn download" data-url="${it.url || ''}" data-vid="${it.vid || ''}" data-author="${escapeHtml(it.authorName || '')}" title="下载">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+          </button>
+          <button class="action-btn copy" data-author="${escapeHtml(it.authorName || '')}" title="复制">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+            </svg>
+          </button>
+          <button class="action-btn remove" data-id="${it.id || ''}" data-url="${it.url || ''}" data-ts="${it.timestamp || ''}" title="移除">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+              <line x1="10" y1="11" x2="10" y2="17"></line>
+              <line x1="14" y1="11" x2="14" y2="17"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="line"><span class="label">作者：</span>${escapeHtml(it.authorName || '')} ${it.authorUrl ? `<a target="_blank" href="${it.authorUrl}">主页</a>` : ''}</div>
       <div class="line"><span class="label">发布时间：</span>${escapeHtml(it.publishTime || '')}</div>
       <div class="meta-line">匹配已过：${elapsed}</div>
       <div class="line"><span class="label">描述：</span>${escapeHtml(it.descriptionText || '')}</div>
@@ -39,7 +61,7 @@ function renderList(items) {
   }
 
   // Wire remove buttons
-  list.querySelectorAll('button.remove').forEach((btn) => {
+  list.querySelectorAll('.action-btn.remove').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-id');
       const url = btn.getAttribute('data-url');
@@ -60,11 +82,11 @@ function renderList(items) {
   });
 
   // Wire copy buttons
-  list.querySelectorAll('button.copy').forEach((btn) => {
+  list.querySelectorAll('.action-btn.copy').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const author = btn.getAttribute('data-author') || '';
       if (!author) return;
-      const original = btn.textContent;
+      const originalIcon = btn.innerHTML;
       try {
         if (navigator.clipboard && navigator.clipboard.writeText) {
           await navigator.clipboard.writeText(author);
@@ -79,32 +101,51 @@ function renderList(items) {
           document.execCommand('copy');
           document.body.removeChild(ta);
         }
-        btn.textContent = '已复制';
-        setTimeout(() => { btn.textContent = original; }, 1200);
+        btn.innerHTML = '✓';
+        btn.style.color = 'var(--accent)';
+        btn.style.borderColor = 'var(--accent)';
+        setTimeout(() => {
+          btn.innerHTML = originalIcon;
+          btn.style.color = '';
+          btn.style.borderColor = '';
+        }, 1200);
       } catch (_err) {
-        btn.textContent = '复制失败';
-        setTimeout(() => { btn.textContent = original; }, 1200);
+        btn.innerHTML = '✗';
+        btn.style.color = 'var(--danger)';
+        btn.style.borderColor = 'var(--danger)';
+        setTimeout(() => {
+          btn.innerHTML = originalIcon;
+          btn.style.color = '';
+          btn.style.borderColor = '';
+        }, 1200);
       }
     });
   });
 
   // Wire download buttons
-  list.querySelectorAll('button.download').forEach((btn) => {
+  list.querySelectorAll('.action-btn.download').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const original = btn.textContent;
+      const url = btn.getAttribute('data-url');
       const vid = btn.getAttribute('data-vid');
       const author = btn.getAttribute('data-author');
+      const originalIcon = btn.innerHTML;
       
       try {
-        btn.textContent = '下载中...';
+        btn.innerHTML = '⏳';
         btn.disabled = true;
-         
+        
         // 获取所有抖音标签页
         chrome.tabs.query({ url: "https://www.douyin.com/*" }, (tabs) => {
           if (!tabs || tabs.length === 0) {
-            btn.textContent = '请先打开抖音页面';
+            btn.innerHTML = '✗';
+            btn.style.color = 'var(--danger)';
+            btn.style.borderColor = 'var(--danger)';
             btn.disabled = false;
-            setTimeout(() => { btn.textContent = original; }, 1200);
+            setTimeout(() => {
+              btn.innerHTML = originalIcon;
+              btn.style.color = '';
+              btn.style.borderColor = '';
+            }, 1200);
             return;
           }
           
@@ -118,25 +159,46 @@ function renderList(items) {
           chrome.tabs.sendMessage(targetTab.id, { type: 'DOWNLOAD', payload: { vid, authorName: author } }, (res) => {
             if (chrome.runtime.lastError) {
               console.error('下载消息发送失败:', chrome.runtime.lastError);
-              btn.textContent = '下载失败';
+              btn.innerHTML = '✗';
+              btn.style.color = 'var(--danger)';
+              btn.style.borderColor = 'var(--danger)';
               btn.disabled = false;
-              setTimeout(() => { btn.textContent = original; }, 1200);
+              setTimeout(() => {
+                btn.innerHTML = originalIcon;
+                btn.style.color = '';
+                btn.style.borderColor = '';
+              }, 1200);
               return;
             }
+            
             if (res && res.ok) {
-              btn.textContent = '已下载';
+              btn.innerHTML = '✓';
+              btn.style.color = 'var(--accent)';
+              btn.style.borderColor = 'var(--accent)';
             } else {
-              btn.textContent = '下载失败';
+              btn.innerHTML = '✗';
+              btn.style.color = 'var(--danger)';
+              btn.style.borderColor = 'var(--danger)';
             }
             btn.disabled = false;
-            setTimeout(() => { btn.textContent = original; }, 1200);
+            setTimeout(() => {
+              btn.innerHTML = originalIcon;
+              btn.style.color = '';
+              btn.style.borderColor = '';
+            }, 1200);
           });
         });
       } catch (_err) {
         console.error('下载执行失败:', _err);
-        btn.textContent = '下载失败';
+        btn.innerHTML = '✗';
+        btn.style.color = 'var(--danger)';
+        btn.style.borderColor = 'var(--danger)';
         btn.disabled = false;
-        setTimeout(() => { btn.textContent = original; }, 1200);
+        setTimeout(() => {
+          btn.innerHTML = originalIcon;
+          btn.style.color = '';
+          btn.style.borderColor = '';
+        }, 1200);
       }
     });
   });
@@ -396,5 +458,3 @@ document.addEventListener('DOMContentLoaded', () => {
     clearInterval(timerId);
   });
 });
-
-
