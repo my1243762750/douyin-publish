@@ -171,7 +171,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   } else if (sender.url === chrome.runtime.getURL('popup.html')) {
     switch (message?.type) {
       case 'DISCOVER_LIVE_FORTUNES':
-        operation = discoverLiveFortunes(message.reopen === true);
+        operation = requestFortunes(message.reopen === true, message.sweep === true);
+        break;
+      case 'STOP_FORTUNE_SWEEP':
+        if (fortuneSweep) fortuneSweep.stop = true;
+        operation = Promise.resolve();
+        break;
+      case 'MARK_FORTUNE':
+        operation = markFortune(message.item);
         break;
       case 'REMOVE_MATCH':
         operation = writeMatches((matches) => removeMatch(matches, message.item));

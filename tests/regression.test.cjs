@@ -120,11 +120,12 @@ function createWorker({ initial = [], playbackTabs = [], getMedia = () => null, 
   const area = (state) => ({
     async get(defaults) { const snapshot = structuredClone({ ...defaults, ...state }); await flush(); return snapshot; },
     async set(values) { await flush(); Object.assign(state, structuredClone(values)); },
+    async remove(keys) { for (const key of keys) delete state[key]; },
   });
   const local = { douyinPublish_matches: initial };
   const session = {};
   load('background.js', { setTimeout: queueMicrotask, fetch, AbortSignal, chrome: {
-    runtime: { onMessage: events.messages, getURL: () => popupUrl, getManifest: () => manifest },
+    runtime: { onMessage: events.messages, async sendMessage() {}, getURL: () => popupUrl, getManifest: () => manifest },
     storage: { local: area(local), session: area(session) },
     webRequest: { onHeadersReceived: { addListener(fn, filter) {
       events.headers.addListener(fn);
@@ -146,6 +147,7 @@ function createWorker({ initial = [], playbackTabs = [], getMedia = () => null, 
     store: (item) => command(events.messages, { type: 'STORE_MATCH', item }, { url: `${origin}/`, frameId: 0 }),
     popup: (type, item) => command(events.messages, { type, item }, { url: popupUrl }),
     openFortunes: () => command(events.messages, { type: 'DISCOVER_LIVE_FORTUNES', reopen: true }, { url: popupUrl }),
+    sweep: () => command(events.messages, { type: 'DISCOVER_LIVE_FORTUNES', sweep: true }, { url: popupUrl }),
     records: () => local.douyinPublish_matches,
     observe: (details) => events.headers.emit({
       tabId: 4, initiator: origin, statusCode: 206, responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' }], ...details,
@@ -375,13 +377,14 @@ test('fortune dialog replaces the previous batch and distinguishes errors from n
   const status = {};
   const items = [];
   const list = { replaceChildren() { items.length = 0; }, append(item) { items.push(item); } };
-  const fields = { nextFortuneBtn: button, fortuneStatus: status, fortuneRooms: list };
+  const fields = { nextFortuneBtn: button, sweepFortuneBtn: {}, fortuneStatus: status, fortuneRooms: list };
   let result = { ok: true, checked: 2, categories: ['聊天'], rooms: [{ roomId: '123', name: '<主播>', badge: '福袋' }] };
   const run = load('popup.js', {
+    clearTimeout() {}, setTimeout() {},
     document: {
       addEventListener() {},
       getElementById: (id) => fields[id],
-      createElement: () => ({ append(child) { this.child = child; } }),
+      createElement: () => ({ append(child, action) { this.child = child; this.action = action; } }),
     },
     chrome: { runtime: {
       async sendMessage(message) {
@@ -392,14 +395,14 @@ test('fortune dialog replaces the previous batch and distinguishes errors from n
   });
 
   await run('discoverFortuneRooms()');
-  assert.match(status.textContent, /已查 2 间，发现 1 个福袋直播间/);
+  assert.match(status.textContent, /已查 2 间，名单中有 1 间/);
   assert.equal(list.hidden, false);
   assert.equal(items[0].child.href, 'https://live.douyin.com/123');
   assert.equal(items[0].child.textContent, '<主播> · 福袋');
 
   result = { ok: true, checked: 3, categories: ['生活'], rooms: [], failed: 1 };
   await run('discoverFortuneRooms()');
-  assert.match(status.textContent, /生活 · 已查 3 间，已查房间暂无福袋，1 项查询失败/);
+  assert.match(status.textContent, /生活 · 已查 3 间，名单中有 0 间，1 项查询失败/);
   assert.equal(list.hidden, true);
   assert.equal(items.length, 0);
   assert.equal(button.disabled, false);
@@ -408,11 +411,11 @@ test('fortune dialog replaces the previous batch and distinguishes errors from n
   assert.equal(status.textContent, '分区加载失败');
 });
 
-function categoryResponse(entries) {
+function categoryResponse(entries, categoryData = []) {
   const data = entries.map(([web_rid, liveId, tag_name = '']) => ({
     web_rid, tag_name, room: { id_str: liveId, owner: { nickname: web_rid }, title: '福袋' },
   }));
-  const record = 'f:' + JSON.stringify(['$', '$L14', null, { roomsData: { data } }]) + '\n';
+  const record = 'f:' + JSON.stringify(['$', '$L14', null, { roomsData: { data }, categoryData }]) + '\n';
   const html = `<script nonce="x">self.__pace_f.push(${JSON.stringify([1, record])})</script>`;
   return { ok: true, text: async () => html };
 }
@@ -425,8 +428,10 @@ test('concurrent discoveries share one batch, rotate public categories and skip 
     if (url.pathname.endsWith('4_107')) return categoryResponse([['11', '101'], ['14', '104', '超级福袋']]);
     const id = url.searchParams.get('room_id');
     checked.push(id);
-    const info = id === '103' ? {} : { lottery_info: { lottery_id: 1, draw_time: id === '101' ? 201 : 199 } };
-    return { ok: true, json: async () => ({ status_code: 0, data: info, extra: { now: 200000 } }) };
+    const now = Math.floor(Date.now() / 1000);
+    const info = ['103', '104'].includes(id) ? {} :
+      { lottery_info: { lottery_id: 1, draw_time: now + (id === '101' ? 180 : -1) } };
+    return { ok: true, json: async () => ({ status_code: 0, data: info, extra: { now: now * 1000 } }) };
   } });
   const find = () => worker.popup('DISCOVER_LIVE_FORTUNES');
   const [first, same] = await Promise.all([find(), find()]);
@@ -434,11 +439,11 @@ test('concurrent discoveries share one batch, rotate public categories and skip 
   assert.deepEqual(Array.from(first.rooms, (r) => r.roomId), ['11']);
   assert.equal(first.checked, 3);
   const second = await find();
-  assert.deepEqual(Array.from(second.rooms, (r) => r.badge), ['超级福袋']);
+  assert.deepEqual(Array.from(second.rooms, (r) => r.badge), ['福袋', '超级福袋']);
   assert.equal(second.checked, 1);
   const reopened = await worker.openFortunes();
-  assert.deepEqual(structuredClone(reopened.rooms), structuredClone(second.rooms));
-  assert.deepEqual(checked, ['101', '102', '103']);
+  assert.deepEqual(Array.from(reopened.rooms, (r) => r.roomId), ['11', '14']);
+  assert.deepEqual(checked, ['101', '102', '103', '104', '101', '104']);
   assert.equal(worker.createdTabs.length, 0);
 });
 
@@ -458,6 +463,7 @@ test('unavailable public rooms are reported and the rest of an unavailable batch
 test('next batch can pass two already checked categories to find a new room', async () => {
   const pages = [];
   const worker = createWorker({ async fetch(value) {
+    if (!value.includes('categorynew')) return { ok: true, json: async () => ({ status_code: 0, data: {} }) };
     const category = new URL(value).pathname.split('_').pop();
     pages.push(category);
     const id = category === '102' ? '222' : '111';
@@ -465,7 +471,7 @@ test('next batch can pass two already checked categories to find a new room', as
   } });
   await worker.openFortunes();
   const result = await worker.popup('DISCOVER_LIVE_FORTUNES');
-  assert.deepEqual(Array.from(result.rooms, (r) => r.roomId), ['222']);
+  assert.deepEqual(Array.from(result.rooms, (r) => r.roomId), ['111', '222']);
   assert.deepEqual(pages, ['101', '107', '103', '102']);
 });
 
@@ -487,7 +493,7 @@ test('reopening an empty batch keeps its status until the user requests the next
   assert.deepEqual(pages, ['101', '107', '103', '102']);
 });
 
-test('an open follow tab can supplement a failed public lookup only once for a recently seen room', async () => {
+test('an open follow tab retains the same active badge when public lookup fails', async () => {
   const worker = createWorker({
     followTabs: [{ id: 2, url: `${origin}/follow` }],
     async fetch() { return { ok: false, status: 503 }; },
@@ -497,6 +503,75 @@ test('an open follow tab can supplement a failed public lookup only once for a r
   assert.equal(first.rooms[0].fromFollow, true);
   assert.equal(first.failed, 2);
   const next = await worker.popup('DISCOVER_LIVE_FORTUNES');
-  assert.equal(next.ok, false);
-  assert.match(next.error, /分区加载失败/);
+  assert.equal(next.ok, true);
+  assert.equal(next.rooms.length, 1);
+  assert.equal(next.added, 0);
+});
+
+test('marks belong to one draw; account confirmation takes precedence and an ended draw disappears', async () => {
+  let draw = '7713958263833905947';
+  let user = null;
+  const worker = createWorker({ async fetch(value, options) {
+    assert.equal(options.method || 'GET', 'GET');
+    if (value.includes('categorynew')) return categoryResponse([['33', '333']]);
+    assert.equal(options.credentials, 'include');
+    const info = draw ? { lottery_id_str: draw, conditions: [{ type: 3 }, { type: 6 }],
+      draw_time: Math.floor(Date.now() / 1000) + 120 } : null;
+    return { ok: true, json: async () => ({ status_code: 0, data: { lottery_info: info, user_condition: user } }) };
+  } });
+  const first = (await worker.openFortunes()).rooms[0];
+  assert.equal(first.joined, null);
+  assert.equal((await worker.popup('MARK_FORTUNE', { ...first, joined: true })).ok, true);
+  assert.equal((await worker.openFortunes()).rooms[0].manual, true);
+  user = { has_activated: true, has_command: false };
+  assert.equal((await worker.openFortunes()).rooms[0].joined, false);
+  user.has_command = true;
+  assert.equal((await worker.openFortunes()).rooms[0].joined, true);
+  draw = '7713958263833905948';
+  user = null;
+  const next = (await worker.openFortunes()).rooms[0];
+  assert.equal(next.round, draw);
+  assert.equal(next.joined, null);
+  assert.equal(next.manual, null);
+  assert.equal((await worker.popup('MARK_FORTUNE', { ...first, joined: true })).ok, false);
+  draw = null;
+  assert.equal((await worker.openFortunes()).rooms.length, 0);
+});
+
+test('read errors keep a known draw pending until it can be rechecked', async () => {
+  let broken = false;
+  const worker = createWorker({ async fetch(url) {
+    if (url.includes('categorynew')) return categoryResponse([['44', '444']]);
+    if (broken) throw new Error('timeout');
+    return { ok: true, json: async () => ({ status_code: 0, data: {
+      lottery_info: { lottery_id: 84, conditions: [{ type: 9 }] }, user_condition: { has_shared: true },
+    } }) };
+  } });
+  assert.equal((await worker.openFortunes()).rooms[0].joined, true);
+  broken = true;
+  const result = await worker.openFortunes();
+  assert.equal(result.rooms[0].round, '84');
+  assert.equal(result.rooms[0].pending, true);
+  assert.equal(result.rooms[0].joined, null);
+  broken = false;
+  assert.equal((await worker.openFortunes()).rooms[0].joined, true);
+});
+
+test('a background sweep covers each public section and discovered subsection, retaining all hits', async () => {
+  const pages = [];
+  const worker = createWorker({ async fetch(url) {
+    if (!url.includes('categorynew')) return { ok: true, json: async () => ({ status_code: 0, data: {} }) };
+    const path = new URL(url).pathname;
+    pages.push(path);
+    const id = path.split('_').pop();
+    const game = { partition: { type: 4, id_str: '103' }, sub_partition: [
+      { partition: { type: 1, id_str: '999', title: '子分区' } },
+    ] };
+    return categoryResponse([[id, id, '福袋']], [game]);
+  } });
+  const result = await worker.sweep();
+  assert.equal(result.rooms.length, 9);
+  assert.equal(result.examined, 9);
+  assert.equal(new Set(pages).size, 9);
+  assert.equal(pages.at(-1), '/categorynew/4_103_1_999');
 });

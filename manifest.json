@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FreshDouyin",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Discover and collect newly published Douyin videos with download support.",
   "action": {
     "default_title": "FreshDouyin",

@@ -361,41 +361,80 @@ async function sendScanCommand(type, config) {
   setStatus(result.status);
 }
 
-async function discoverFortuneRooms(reopen = false) {
+let shownFortunes;
+let fortuneExpiryTimer;
+let sweepingFortunes = false;
+
+function renderFortunes() {
+  const list = document.getElementById('fortuneRooms');
+  const status = document.getElementById('fortuneStatus');
+  const result = shownFortunes;
+  clearTimeout(fortuneExpiryTimer);
+  const now = Date.now();
+  const deadline = (r) => r.endsAt || (r.checkedAt || now) + 5 * MINUTE_MS;
+  const rooms = result.rooms.filter((r) => deadline(r) > now);
+  const rank = (r) => (r.joined ?? r.manual) === true ? 2 : (r.joined ?? r.manual) === false ? 0 : 1;
+  rooms.sort((a, b) => rank(a) - rank(b) || deadline(a) - deadline(b));
+  list.replaceChildren();
+  for (const room of rooms) {
+    const item = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = `${DOUYIN_LIVE_ORIGIN}/${room.roomId}`;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = `${room.name} · ${room.badge}${room.pending ? '（待复查）' : ''}`;
+    const joined = room.joined ?? room.manual;
+    const state = joined === true ? '已参与' : joined === false ? '未参与' : '待确认';
+    const action = document.createElement(room.joined == null ? 'button' : 'span');
+    action.textContent = room.joined == null && room.manual != null ? `${state}（手动）` : state;
+    if (room.joined == null) {
+      action.title = joined ? '标记为未参与' : '标记为已参与';
+      action.onclick = async () => {
+        action.disabled = true;
+        try {
+          const next = joined !== true;
+          const response = await chrome.runtime.sendMessage({ type: 'MARK_FORTUNE',
+            item: { roomId: room.roomId, round: room.round, joined: next } });
+          if (!response?.ok) throw new Error(response?.error || '标记失败');
+          const current = shownFortunes.rooms.find((r) => r.roomId === room.roomId && r.round === room.round);
+          if (current) current.manual = next;
+          renderFortunes();
+        } catch (error) { status.textContent = error.message; }
+        finally { action.disabled = false; }
+      };
+    }
+    item.append(link, action);
+    list.append(item);
+  }
+  list.hidden = !rooms.length;
+  const failures = result.failed ? `，${result.failed} 项查询失败` : '';
+  const scope = result.categories.join('、') || '名单复查';
+  status.textContent = `${scope} · 已查 ${result.checked} 间，名单中有 ${rooms.length} 间${failures}${result.interrupted ? '，本轮已暂停' : ''}`;
+  if (rooms.length) fortuneExpiryTimer = setTimeout(renderFortunes, Math.max(1, Math.min(...rooms.map(deadline)) - now));
+}
+
+async function discoverFortuneRooms(reopen = false, sweep = false) {
   const button = document.getElementById('nextFortuneBtn');
+  const sweepButton = document.getElementById('sweepFortuneBtn');
   if (button.disabled) return;
   const status = document.getElementById('fortuneStatus');
-  const list = document.getElementById('fortuneRooms');
   button.disabled = true;
+  sweepingFortunes = sweep;
+  sweepButton.disabled = !sweep;
+  sweepButton.textContent = sweep ? '停止继续查找' : '查一轮公开分区';
   status.textContent = '正在公开直播分区查找福袋…';
-  list.replaceChildren();
-  list.hidden = true;
-
   try {
-    const result = await chrome.runtime.sendMessage({ type: 'DISCOVER_LIVE_FORTUNES', reopen });
-    if (!result?.ok || !Array.isArray(result.rooms)) {
-      throw new Error(result?.error || '福袋查询失败，请重试');
-    }
-
-    for (const { roomId, name, badge, fromFollow } of result.rooms) {
-      const item = document.createElement('li');
-      const link = document.createElement('a');
-      link.href = `${DOUYIN_LIVE_ORIGIN}/${roomId}`;
-      link.target = '_blank';
-      link.rel = 'noopener';
-      link.textContent = `${name} · ${badge}${fromFollow ? '（关注页）' : ''}`;
-      item.append(link);
-      list.append(item);
-    }
-    list.hidden = result.rooms.length === 0;
-    const outcome = result.rooms.length ? `发现 ${result.rooms.length} 个福袋直播间` :
-      (result.checked ? '已查房间暂无福袋' : '本批暂无新的直播间');
-    const failures = result.failed ? `，${result.failed} 项查询失败` : '';
-    status.textContent = `${result.categories.join('、') || '公开分区'} · 已查 ${result.checked} 间，${outcome}${failures}`;
+    const result = await chrome.runtime.sendMessage({ type: 'DISCOVER_LIVE_FORTUNES', reopen, sweep });
+    if (!result?.ok || !Array.isArray(result.rooms)) throw new Error(result?.error || '福袋查询失败，请重试');
+    shownFortunes = result;
+    renderFortunes();
   } catch (error) {
     status.textContent = error.message;
   } finally {
     button.disabled = false;
+    sweepingFortunes = false;
+    sweepButton.disabled = false;
+    sweepButton.textContent = '查一轮公开分区';
   }
 }
 
@@ -441,6 +480,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     discoverFortuneRooms(true);
   });
   document.getElementById('nextFortuneBtn').addEventListener('click', () => discoverFortuneRooms());
+  document.getElementById('sweepFortuneBtn').addEventListener('click', async (event) => {
+    if (!sweepingFortunes) return discoverFortuneRooms(false, true);
+    event.currentTarget.disabled = true;
+    await chrome.runtime.sendMessage({ type: 'STOP_FORTUNE_SWEEP' });
+  });
   try {
     const saved = await chrome.storage.local.get({
       [MATCHES_KEY]: [], [CONFIG_KEY]: DEFAULT_SCAN_CONFIG, [SORT_KEY]: 'time-asc',
@@ -460,6 +504,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     renderMatches();
   });
   chrome.runtime.onMessage.addListener((message, sender) => {
+    if (message?.type === 'FORTUNE_SWEEP_PROGRESS' && !sender.tab && document.getElementById('fortuneDialog').open) {
+      sweepingFortunes = true;
+      const stop = document.getElementById('sweepFortuneBtn');
+      stop.disabled = false;
+      stop.textContent = '停止继续查找';
+      if (message.result) {
+        shownFortunes = message.result;
+        renderFortunes();
+      }
+    }
     if (message?.type === 'SCAN_STATUS_CHANGED' && sender.tab?.id === scanTabId) setStatus(message.status);
   });
   queueScanCommand(() => sendScanCommand('STATUS'));

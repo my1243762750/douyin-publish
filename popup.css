@@ -217,9 +217,12 @@ select {
 #fortuneDialog button { padding: 4px 8px; cursor: pointer; }
 #fortuneDialog button:disabled { opacity: .65; cursor: wait; }
 #fortuneStatus { color: var(--muted); }
-#fortuneRooms { padding-left: 18px; }
+#fortuneRooms { list-style: none; padding: 0 3px 0 0; max-height: 38vh; overflow-y: auto; }
+#fortuneRooms li { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+#fortuneRooms li span, #fortuneRooms li button { white-space: nowrap; }
+#fortuneRooms li button { font-size: 11px; }
 #fortuneRooms li + li { margin-top: 6px; }
-#fortuneRooms a { color: var(--accent); }
+#fortuneRooms a { color: var(--accent); min-width: 0; overflow-wrap: anywhere; }
 .list-actions #findFortuneBtn {
   width: auto;
   padding: 2px 7px;
