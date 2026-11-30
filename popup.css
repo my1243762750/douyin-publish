@@ -199,6 +199,34 @@ select {
   color: var(--muted);
 }
 
+#fortuneDialog {
+  box-sizing: border-box;
+  width: calc(100% - 32px);
+  max-height: 75%;
+  overflow: auto;
+  padding: 16px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 4px 20px var(--shadow);
+}
+
+#fortuneDialog::backdrop { background: rgb(0 0 0 / 50%); }
+#fortuneDialog header { display: flex; align-items: center; justify-content: space-between; }
+#fortuneDialog button { padding: 4px 8px; cursor: pointer; }
+#fortuneDialog button:disabled { opacity: .65; cursor: wait; }
+#fortuneStatus { color: var(--muted); }
+#fortuneRooms { padding-left: 18px; }
+#fortuneRooms li + li { margin-top: 6px; }
+#fortuneRooms a { color: var(--accent); }
+.list-actions #findFortuneBtn {
+  width: auto;
+  padding: 2px 7px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
 .list {
   flex: 1;
   overflow: hidden;
@@ -344,6 +372,28 @@ ul#resultList::-webkit-scrollbar-thumb:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.author-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 24px;
+  min-height: 24px;
+  margin: 0 8px;
+  font-size: 12px;
+}
+
+.download-feedback {
+  margin-top: 6px;
+  color: var(--danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.download-feedback:empty {
+  display: none;
 }
 
 .action-btn {

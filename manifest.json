@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FreshDouyin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Discover and collect newly published Douyin videos with download support.",
   "action": {
     "default_title": "FreshDouyin",
@@ -21,23 +21,30 @@
   },
   
   "permissions": [
-    "activeTab",
-    "tabs",
     "storage",
-    "webRequest"
+    "webRequest",
+    "downloads"
   ],
   "host_permissions": [
-    "<all_urls>"
+    "https://www.douyin.com/*",
+    "https://live.douyin.com/*",
+    "https://*.douyinvod.com/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "content_scripts": [
     {
+      "matches": ["https://www.douyin.com/video/*"],
+      "js": ["player-media.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
       "matches": [
         "https://www.douyin.com/*"
       ],
-      "js": ["content.js"],
+      "js": ["shared.js", "content.js"],
       "run_at": "document_idle"
     }
   ]

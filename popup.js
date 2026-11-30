@@ -1,12 +1,18 @@
-function getActiveTab(callback) {
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    callback(tabs && tabs[0]);
-  });
-}
-
 function setStatus(text) {
   const el = document.getElementById('statusText');
   el.textContent = `状态：${text}`;
+}
+
+const SORT_KEY = 'douyinPublish_sortKey';
+const downloadStates = new Map();
+let matches = [];
+
+function getResultLink(item) {
+  if (/^https:\/\/www\.douyin\.com\/user\/[\w-]+\/?(?:[?#].*)?$/.test(item.authorUrl || '')) {
+    return { url: item.authorUrl, label: '主页', isProfile: true };
+  }
+  const vid = getMatchVideoId(item);
+  return vid ? { url: getVideoUrl(vid), label: '原视频' } : null;
 }
 
 function renderList(items) {
@@ -16,29 +22,36 @@ function renderList(items) {
   for (const it of items) {
     const li = document.createElement('li');
     li.className = 'item';
-    const tagsHtml = (it.tags || []).map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join('');
     const elapsed = computeElapsedSinceMatch(it);
     const popularity = computePopularity(it);
+    const resultLink = getResultLink(it);
     li.innerHTML = `
       <div class="item-header">
         <div class="line author-line">
-          <span class="label">作者：</span>${escapeHtml(it.authorName || '')} ${it.authorUrl ? `<a target="_blank" href="${it.authorUrl}">主页</a>` : ''}
+          <span class="label">作者：</span>${escapeHtml(it.authorName || '')}
         </div>
+        ${resultLink ? `
+          <a class="author-link" target="_blank" rel="noopener" href="${escapeHtml(resultLink.url)}" title="${resultLink.label}" aria-label="${resultLink.label}">
+            ${resultLink.isProfile ? `
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2z"></path>
+              </svg>` : resultLink.label}
+          </a>` : ''}
         <div class="item-buttons">
-          <button class="action-btn download" data-url="${it.url || ''}" data-vid="${it.vid || ''}" data-author="${escapeHtml(it.authorName || '')}" title="下载">
+          <button class="action-btn download" type="button" title="下载" aria-label="下载视频">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
               <polyline points="7 10 12 15 17 10"></polyline>
               <line x1="12" y1="15" x2="12" y2="3"></line>
             </svg>
           </button>
-          <button class="action-btn copy" data-author="${escapeHtml(it.authorName || '')}" title="复制">
+          <button class="action-btn copy" type="button" title="复制" aria-label="复制作者昵称">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
               <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
             </svg>
           </button>
-          <button class="action-btn remove" data-id="${it.id || ''}" data-url="${it.url || ''}" data-ts="${it.timestamp || ''}" title="移除">
+          <button class="action-btn remove" type="button" title="移除" aria-label="移除记录">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="3 6 5 6 21 6"></polyline>
               <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
@@ -50,162 +63,36 @@ function renderList(items) {
       </div>
       <div class="line"><span class="label">发布时间：</span><span class="content">${escapeHtml(it.publishTime || '')}</span></div>
       <div class="line"><span class="label">匹配已过：</span><span class="content">${elapsed}</span></div>
-      <!-- 描述已隐藏 -->
-      <!-- <div class="line"><span class="label">描述：</span>${escapeHtml(it.descriptionText || '')}</div> -->
-      <!-- 统计信息已隐藏 -->
-      <!-- <div class="stat-group">
-        <div class="stat"><span class="k">点赞</span>${escapeHtml(it.likeCount ?? '')}</div>
-        <div class="stat"><span class="k">评论</span>${escapeHtml(it.commentCount ?? '')}</div>
-        <div class="stat"><span class="k">收藏</span>${escapeHtml(it.favoriteCount ?? '')}</div>
-        <div class="stat"><span class="k">转发</span>${escapeHtml(it.shareCount ?? '')}</div>
-      </div> -->
       <div class="line"><span class="label">受欢迎指数：</span><span class="content popularity">${Number.isFinite(popularity) ? popularity.toFixed(2) : '—'}</span><span class="stars">${generateStars(popularity)}</span></div>
+      <div class="download-feedback" role="status"></div>
     `;
     list.appendChild(li);
+
+    const download = li.querySelector('.download');
+    const vid = getMatchVideoId(it);
+    const key = vid || it.id || `${it.url}:${it.timestamp}`;
+    const task = downloadStates.get(key);
+    if (task) {
+      download.disabled = task.state === 'pending';
+      download.textContent = { pending: '…', complete: '✓', failed: '✗' }[task.state];
+      download.title = task.message;
+      if (task.state === 'failed') {
+        const feedback = li.querySelector('.download-feedback');
+        feedback.textContent = task.message;
+        if (vid) {
+          const openVideo = document.createElement('a');
+          openVideo.href = getVideoUrl(vid);
+          openVideo.target = '_blank';
+          openVideo.rel = 'noopener';
+          openVideo.textContent = '打开原视频';
+          feedback.append(' ', openVideo);
+        }
+      }
+    }
+    download.addEventListener('click', () => downloadMatch(it, key));
+    li.querySelector('.copy').addEventListener('click', (event) => copyAuthor(it.authorName, event.currentTarget));
+    li.querySelector('.remove').addEventListener('click', () => editMatches('REMOVE_MATCH', it));
   }
-
-  // Wire remove buttons
-  list.querySelectorAll('.action-btn.remove').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const id = btn.getAttribute('data-id');
-      const url = btn.getAttribute('data-url');
-      const tsStr = btn.getAttribute('data-ts');
-      const ts = tsStr ? Number(tsStr) : null;
-      chrome.storage.local.get({ douyinPublish_matches: [] }, (data) => {
-        let filtered = data.douyinPublish_matches || [];
-        if (id) {
-          filtered = filtered.filter((x) => x.id !== id);
-        } else if (url && ts) {
-          filtered = filtered.filter((x) => !(x.url === url && x.timestamp === ts));
-        }
-        chrome.storage.local.set({ douyinPublish_matches: filtered }, () => {
-          refreshFromStorage();
-        });
-      });
-    });
-  });
-
-  // Wire copy buttons
-  list.querySelectorAll('.action-btn.copy').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const author = btn.getAttribute('data-author') || '';
-      if (!author) return;
-      const originalIcon = btn.innerHTML;
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(author);
-        } else {
-          const ta = document.createElement('textarea');
-          ta.value = author;
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.focus();
-          ta.select();
-          document.execCommand('copy');
-          document.body.removeChild(ta);
-        }
-        btn.innerHTML = '✓';
-        btn.style.color = 'var(--accent)';
-        btn.style.borderColor = 'var(--accent)';
-        setTimeout(() => {
-          btn.innerHTML = originalIcon;
-          btn.style.color = '';
-          btn.style.borderColor = '';
-        }, 1200);
-      } catch (_err) {
-        btn.innerHTML = '✗';
-        btn.style.color = 'var(--danger)';
-        btn.style.borderColor = 'var(--danger)';
-        setTimeout(() => {
-          btn.innerHTML = originalIcon;
-          btn.style.color = '';
-          btn.style.borderColor = '';
-        }, 1200);
-      }
-    });
-  });
-
-  // Wire download buttons
-  list.querySelectorAll('.action-btn.download').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const url = btn.getAttribute('data-url');
-      const vid = btn.getAttribute('data-vid');
-      const author = btn.getAttribute('data-author');
-      const originalIcon = btn.innerHTML;
-      
-      try {
-        btn.innerHTML = '⏳';
-        btn.disabled = true;
-        
-        // 获取所有抖音标签页
-        chrome.tabs.query({ url: "https://www.douyin.com/*" }, (tabs) => {
-          if (!tabs || tabs.length === 0) {
-            btn.innerHTML = '✗';
-            btn.style.color = 'var(--danger)';
-            btn.style.borderColor = 'var(--danger)';
-            btn.disabled = false;
-            setTimeout(() => {
-              btn.innerHTML = originalIcon;
-              btn.style.color = '';
-              btn.style.borderColor = '';
-            }, 1200);
-            return;
-          }
-          
-          // 找到当前活跃的抖音标签页，或者使用第一个抖音标签页
-          let targetTab = tabs.find(tab => tab.active);
-          if (!targetTab) {
-            targetTab = tabs[0];
-          }
-          
-          // 向目标标签页发送下载请求，同时传递vid和作者名称
-          chrome.tabs.sendMessage(targetTab.id, { type: 'DOWNLOAD', payload: { vid, authorName: author } }, (res) => {
-            if (chrome.runtime.lastError) {
-              console.error('下载消息发送失败:', chrome.runtime.lastError);
-              btn.innerHTML = '✗';
-              btn.style.color = 'var(--danger)';
-              btn.style.borderColor = 'var(--danger)';
-              btn.disabled = false;
-              setTimeout(() => {
-                btn.innerHTML = originalIcon;
-                btn.style.color = '';
-                btn.style.borderColor = '';
-              }, 1200);
-              return;
-            }
-            
-            if (res && res.ok) {
-              btn.innerHTML = '✓';
-              btn.style.color = 'var(--accent)';
-              btn.style.borderColor = 'var(--accent)';
-            } else {
-              btn.innerHTML = '✗';
-              btn.style.color = 'var(--danger)';
-              btn.style.borderColor = 'var(--danger)';
-            }
-            btn.disabled = false;
-            setTimeout(() => {
-              btn.innerHTML = originalIcon;
-              btn.style.color = '';
-              btn.style.borderColor = '';
-            }, 1200);
-          });
-        });
-      } catch (_err) {
-        console.error('下载执行失败:', _err);
-        btn.innerHTML = '✗';
-        btn.style.color = 'var(--danger)';
-        btn.style.borderColor = 'var(--danger)';
-        btn.disabled = false;
-        setTimeout(() => {
-          btn.innerHTML = originalIcon;
-          btn.style.color = '';
-          btn.style.borderColor = '';
-        }, 1200);
-      }
-    });
-  });
 }
 
 function escapeHtml(str) {
@@ -241,17 +128,11 @@ function computeElapsedSinceMatch(item) {
   return `${days} 天`;
 }
 
-function computeElapsedMinutesSinceMatch(item) {
-  const matchedAt = item?.matchedAt || item?.timestamp;
-  if (!matchedAt) return Number.POSITIVE_INFINITY;
-  const diffMs = Date.now() - matchedAt;
-  return Math.max(0, Math.floor(diffMs / 60000));
-}
-
 function computePopularity(item) {
-  // Use minutes since publish only (from publish time snapshot), do NOT add matched elapsed
-  const minutesSincePublish = item?.minutesAgo ?? null;
-  if (minutesSincePublish == null) return NaN;
+  const matchedAt = item.matchedAt || item.timestamp;
+  const publishedAt = getMatchPublishedAt(item);
+  const minutesSincePublish = publishedAt === null ? item.minutesAgo : (matchedAt - publishedAt) / MINUTE_MS;
+  if (!Number.isFinite(minutesSincePublish) || minutesSincePublish < 0) return NaN;
   const minutes = Math.max(1, minutesSincePublish);
 
   // 获取各项指标数据
@@ -324,16 +205,10 @@ function sortItems(items, sortKey) {
   const arr = [...(items || [])];
   switch (sortKey) {
     case 'time-asc':
-      // Sort by (发布时间分钟数 + 匹配已过分钟数) — both as of now.
-      // 当前发布时间分钟数 ≈ minutesAgo(匹配时) + 匹配已过分钟数
-      // 总和 = (minutesAgo + 匹配已过) = minutesAgo + 2 * 匹配已过(若用当前发布时间再加一次匹配已过)
-      // 依据用户描述，按两者和越小越靠前。
       arr.sort((a, b) => {
-        const ea = computeElapsedMinutesSinceMatch(a);
-        const eb = computeElapsedMinutesSinceMatch(b);
-        const ma = (a.minutesAgo ?? Number.POSITIVE_INFINITY) + 2 * ea;
-        const mb = (b.minutesAgo ?? Number.POSITIVE_INFINITY) + 2 * eb;
-        if (ma !== mb) return ma - mb;
+        const publishedA = getMatchPublishedAt(a) ?? Number.NEGATIVE_INFINITY;
+        const publishedB = getMatchPublishedAt(b) ?? Number.NEGATIVE_INFINITY;
+        if (publishedA !== publishedB) return publishedB - publishedA;
         return (a.timestamp || 0) - (b.timestamp || 0);
       });
       break;
@@ -364,192 +239,252 @@ function sortItems(items, sortKey) {
   return arr;
 }
 
-function refreshFromStorage() {
-  const sortKey = document.getElementById('sortSelect')?.value || 'time-asc';
-  chrome.storage.local.get({ douyinPublish_matches: [] }, (data) => {
-    const sorted = sortItems(data.douyinPublish_matches || [], sortKey);
-    renderList(sorted);
+function renderMatches() {
+  const unique = [];
+  const indices = new Map();
+  for (const item of matches) {
+    const vid = getMatchVideoId(item);
+    if (vid && indices.has(vid)) {
+      const index = indices.get(vid);
+      if (!unique[index].authorUrl && item.authorUrl) {
+        unique[index] = { ...unique[index], authorUrl: item.authorUrl };
+      }
+      continue;
+    }
+    if (vid) indices.set(vid, unique.length);
+    unique.push(item);
+  }
+  const sortKey = document.getElementById('sortSelect').value;
+  renderList(sortItems(unique, sortKey));
+}
+
+async function backgroundRequest(type, item) {
+  const result = await chrome.runtime.sendMessage({ type, item });
+  if (!result?.ok) throw new Error(result?.error || '扩展后台未响应');
+  return result;
+}
+
+async function editMatches(type, item) {
+  try {
+    await backgroundRequest(type, item);
+  } catch (error) {
+    setStatus(`更新列表失败 · ${error.message}`);
+  }
+}
+
+async function copyAuthor(author, button) {
+  if (!author) return;
+  const originalIcon = button.innerHTML;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(author);
+    } else {
+      const input = document.createElement('textarea');
+      input.value = author;
+      input.style.opacity = '0';
+      document.body.appendChild(input);
+      input.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('复制失败');
+      } finally {
+        input.remove();
+      }
+    }
+    button.textContent = '✓';
+  } catch {
+    button.textContent = '✗';
+  }
+  setTimeout(() => { button.innerHTML = originalIcon; }, 1200);
+}
+
+function waitForDownload(downloadId) {
+  return new Promise((resolve, reject) => {
+    const finish = (error) => {
+      chrome.downloads.onChanged.removeListener(onChanged);
+      chrome.downloads.onErased.removeListener(onErased);
+      if (error) reject(error);
+      else resolve();
+    };
+    const check = async () => {
+      try {
+        const [item] = await chrome.downloads.search({ id: downloadId });
+        if (!item) throw new Error('浏览器未找到下载任务');
+        if (item.state === 'interrupted') throw new Error(`下载中断（${item.error || '原因未知'}）`);
+        if (item.state === 'complete') {
+          if (/^(?:text\/|application\/json)/i.test(item.mime || '')) throw new Error('服务器返回的内容不是视频');
+          finish();
+        }
+      } catch (error) {
+        finish(error);
+      }
+    };
+    const onChanged = (delta) => {
+      if (delta.id === downloadId && delta.state?.current) check();
+    };
+    const onErased = (id) => {
+      if (id === downloadId) finish(new Error('浏览器已移除下载任务'));
+    };
+    chrome.downloads.onChanged.addListener(onChanged);
+    chrome.downloads.onErased.addListener(onErased);
+    check();
   });
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-  // Initialize list
-  refreshFromStorage();
+async function downloadMatch(item, key) {
+  if (downloadStates.get(key)?.state === 'pending') return;
+  downloadStates.set(key, { state: 'pending', message: '正在下载' });
+  renderMatches();
+  try {
+    const { downloadId } = await backgroundRequest('DOWNLOAD_MATCH', item);
+    await waitForDownload(downloadId);
+    downloadStates.set(key, { state: 'complete', message: '下载完成' });
+  } catch (error) {
+    downloadStates.set(key, { state: 'failed', message: error.message });
+  }
+  renderMatches();
+}
 
-  // Listen for live updates
-  chrome.runtime.onMessage.addListener((message) => {
-    if (message && message.type === 'MATCH_ADDED') {
-      refreshFromStorage();
+let scanTabId;
+let scanCommands = Promise.resolve();
+
+async function sendScanCommand(type, config) {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || !getDouyinUrl(tab.url)) throw new Error('请在抖音网页版使用');
+  scanTabId = tab.id;
+  let result;
+  try {
+    result = await chrome.tabs.sendMessage(tab.id, { type, config }, { frameId: 0 });
+  } catch {
+    throw new Error('未连接到抖音页面，请刷新页面后重试');
+  }
+  if (!result?.ok) throw new Error(result?.error || '抖音页面未响应');
+  setStatus(result.status);
+}
+
+async function discoverFortuneRooms(reopen = false) {
+  const button = document.getElementById('nextFortuneBtn');
+  if (button.disabled) return;
+  const status = document.getElementById('fortuneStatus');
+  const list = document.getElementById('fortuneRooms');
+  button.disabled = true;
+  status.textContent = '正在公开直播分区查找福袋…';
+  list.replaceChildren();
+  list.hidden = true;
+
+  try {
+    const result = await chrome.runtime.sendMessage({ type: 'DISCOVER_LIVE_FORTUNES', reopen });
+    if (!result?.ok || !Array.isArray(result.rooms)) {
+      throw new Error(result?.error || '福袋查询失败，请重试');
     }
-  });
 
-  // Also update when storage changes (e.g., from other popup instances)
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.douyinPublish_matches) {
-      refreshFromStorage();
+    for (const { roomId, name, badge, fromFollow } of result.rooms) {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = `${DOUYIN_LIVE_ORIGIN}/${roomId}`;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = `${name} · ${badge}${fromFollow ? '（关注页）' : ''}`;
+      item.append(link);
+      list.append(item);
     }
-  });
+    list.hidden = result.rooms.length === 0;
+    const outcome = result.rooms.length ? `发现 ${result.rooms.length} 个福袋直播间` :
+      (result.checked ? '已查房间暂无福袋' : '本批暂无新的直播间');
+    const failures = result.failed ? `，${result.failed} 项查询失败` : '';
+    status.textContent = `${result.categories.join('、') || '公开分区'} · 已查 ${result.checked} 间，${outcome}${failures}`;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
 
-  // Restore last used config from storage
-  chrome.storage.local.get({ douyinPublish_lastConfig: { num: 3, unit: 'hour', delaySeconds: 3, delayUnit: 'second' }, douyinPublish_sortKey: 'time-asc' }, (data) => {
-    const cfg = data.douyinPublish_lastConfig || {};
-    document.getElementById('numInput').value = cfg.num ?? 3;
-    document.getElementById('unitSelect').value = cfg.unit || 'hour';
-    document.getElementById('delayInput').value = cfg.delaySeconds ?? 3;
-    // 初始化延迟单位选择
-    const delayUnitSelect = document.getElementById('delayUnitSelect');
-    if (delayUnitSelect) {
-      // 根据保存的秒数自动推断单位
-      const delaySeconds = cfg.delaySeconds ?? 3;
-      let defaultUnit = cfg.delayUnit || 'second';
-      if (delaySeconds >= 3600) {
-        defaultUnit = 'hour';
-        document.getElementById('delayInput').value = Math.floor(delaySeconds / 3600);
-      } else if (delaySeconds >= 60) {
-        defaultUnit = 'minute';
-        document.getElementById('delayInput').value = Math.floor(delaySeconds / 60);
-      } else {
-        defaultUnit = 'second';
-        document.getElementById('delayInput').value = delaySeconds;
-      }
-      delayUnitSelect.value = defaultUnit;
-    }
-    const sortInitial = data.douyinPublish_sortKey || 'time-asc';
-    const sortSelect = document.getElementById('sortSelect');
-    if (sortSelect) sortSelect.value = sortInitial;
-  });
+function queueScanCommand(command) {
+  scanCommands = scanCommands.then(command).catch((error) => setStatus(error.message));
+}
 
-  // Query current status
-  getActiveTab((tab) => {
-    if (!tab) return;
-    chrome.tabs.sendMessage(tab.id, { type: 'STATUS' }, (res) => {
-      if (chrome.runtime.lastError) {
-        setStatus('请在抖音页面使用');
-        return;
-      }
-      if (res && res.ok) {
-        setStatus(res.isScanning ? '匹配中' : '未开始');
-      }
+function readScanConfig() {
+  const delayUnit = document.getElementById('delayUnitSelect').value;
+  return {
+    num: document.getElementById('numInput').valueAsNumber,
+    unit: document.getElementById('unitSelect').value,
+    delaySeconds: document.getElementById('delayInput').valueAsNumber * DELAY_UNIT_SECONDS[delayUnit],
+    delayUnit,
+  };
+}
+
+function applySettings(type) {
+  const config = readScanConfig();
+  if (!isScanConfig(config)) {
+    setStatus('请输入有效的发布时间范围和切换间隔');
+    return;
+  }
+  queueScanCommand(async () => {
+    await chrome.storage.local.set({ [CONFIG_KEY]: config });
+    await sendScanCommand(type, config);
+  });
+}
+
+function restoreSettings(saved) {
+  const config = isScanConfig(saved) ? saved : DEFAULT_SCAN_CONFIG;
+  const delayUnit = Object.hasOwn(DELAY_UNIT_SECONDS, config.delayUnit) ? config.delayUnit : 'second';
+  document.getElementById('numInput').value = config.num;
+  document.getElementById('unitSelect').value = config.unit;
+  document.getElementById('delayInput').value = config.delaySeconds / DELAY_UNIT_SECONDS[delayUnit];
+  document.getElementById('delayUnitSelect').value = delayUnit;
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+  const sortSelect = document.getElementById('sortSelect');
+  document.getElementById('findFortuneBtn').addEventListener('click', () => {
+    document.getElementById('fortuneDialog').showModal();
+    discoverFortuneRooms(true);
+  });
+  document.getElementById('nextFortuneBtn').addEventListener('click', () => discoverFortuneRooms());
+  try {
+    const saved = await chrome.storage.local.get({
+      [MATCHES_KEY]: [], [CONFIG_KEY]: DEFAULT_SCAN_CONFIG, [SORT_KEY]: 'time-asc',
     });
-  });
-
-  document.getElementById('startBtn').addEventListener('click', () => {
-    getActiveTab((tab) => {
-      if (!tab) return;
-      // Update current config before starting
-      const num = Number(document.getElementById('numInput').value);
-      const unit = document.getElementById('unitSelect').value;
-      const delayValue = Number(document.getElementById('delayInput').value);
-      const delayUnit = document.getElementById('delayUnitSelect').value;
-      
-      // 将延迟值转换为秒
-      let delaySeconds = delayValue;
-      switch (delayUnit) {
-        case 'minute':
-          delaySeconds = delayValue * 60;
-          break;
-        case 'hour':
-          delaySeconds = delayValue * 3600;
-          break;
-        default: // second
-          delaySeconds = delayValue;
-      }
-      
-      const payload = { num, unit, delaySeconds };
-      // 保存配置，包括延迟单位
-      const configToSave = { num, unit, delaySeconds, delayUnit };
-      chrome.storage.local.set({ douyinPublish_lastConfig: configToSave });
-      chrome.tabs.sendMessage(tab.id, { type: 'UPDATE_CONFIG', payload }, () => {});
-
-      chrome.tabs.sendMessage(tab.id, { type: 'START' }, (res) => {
-        if (chrome.runtime.lastError) {
-          setStatus('请在抖音页面使用');
-          return;
-        }
-        if (res && res.ok) setStatus('匹配中');
-        // Ask content to recheck once to reflect new criteria immediately
-        chrome.tabs.sendMessage(tab.id, { type: 'RECHECK' }, () => {});
-      });
-    });
-  });
-
-  document.getElementById('stopBtn').addEventListener('click', () => {
-    getActiveTab((tab) => {
-      if (!tab) return;
-      chrome.tabs.sendMessage(tab.id, { type: 'STOP' }, (res) => {
-        if (chrome.runtime.lastError) return;
-        if (res && res.ok) setStatus('已停止');
-      });
-    });
-  });
-
-  document.getElementById('clearBtn').addEventListener('click', () => {
-    getActiveTab((tab) => {
-      if (!tab) return;
-      chrome.tabs.sendMessage(tab.id, { type: 'CLEAR' }, (res) => {
-        if (chrome.runtime.lastError) return;
-        if (res && res.ok) {
-          refreshFromStorage();
-        }
-      });
-    });
-  });
-
-  const sortSelectEl = document.getElementById('sortSelect');
-  if (sortSelectEl) {
-    sortSelectEl.addEventListener('change', () => {
-      const sortKey = sortSelectEl.value;
-      chrome.storage.local.set({ douyinPublish_sortKey: sortKey });
-      refreshFromStorage();
-    });
+    matches = Array.isArray(saved[MATCHES_KEY]) ? saved[MATCHES_KEY] : [];
+    restoreSettings(saved[CONFIG_KEY]);
+    sortSelect.value = saved[SORT_KEY];
+    renderMatches();
+  } catch (error) {
+    setStatus(`无法读取本地设置 · ${error.message}`);
   }
 
-  // Live apply new time range/unit/delay without pressing Start
-  const numEl = document.getElementById('numInput');
-  const unitEl = document.getElementById('unitSelect');
-  const delayEl = document.getElementById('delayInput');
-  const delayUnitEl = document.getElementById('delayUnitSelect');
-  
-  // 为所有相关元素添加事件监听器
-  [numEl, unitEl, delayEl, delayUnitEl].forEach((el) => {
-    el.addEventListener('change', () => {
-      const num = Number(document.getElementById('numInput').value);
-      const unit = document.getElementById('unitSelect').value;
-      const delayValue = Number(document.getElementById('delayInput').value);
-      const delayUnit = document.getElementById('delayUnitSelect').value;
-      
-      // 将延迟值转换为秒
-      let delaySeconds = delayValue;
-      switch (delayUnit) {
-        case 'minute':
-          delaySeconds = delayValue * 60;
-          break;
-        case 'hour':
-          delaySeconds = delayValue * 3600;
-          break;
-        default: // second
-          delaySeconds = delayValue;
-      }
-      
-      const payload = { num, unit, delaySeconds };
-      // 保存配置，包括延迟单位
-      const configToSave = { num, unit, delaySeconds, delayUnit };
-      chrome.storage.local.set({ douyinPublish_lastConfig: configToSave });
-      
-      getActiveTab((tab) => {
-        if (!tab) return;
-        chrome.tabs.sendMessage(tab.id, { type: 'UPDATE_CONFIG', payload }, () => {});
-      });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !changes[MATCHES_KEY]) return;
+    const updated = changes[MATCHES_KEY].newValue;
+    matches = Array.isArray(updated) ? updated : [];
+    renderMatches();
+  });
+  chrome.runtime.onMessage.addListener((message, sender) => {
+    if (message?.type === 'SCAN_STATUS_CHANGED' && sender.tab?.id === scanTabId) setStatus(message.status);
+  });
+  queueScanCommand(() => sendScanCommand('STATUS'));
+
+  let inputTimer;
+  const commitSettings = (type) => {
+    clearTimeout(inputTimer);
+    applySettings(type);
+  };
+  for (const id of ['numInput', 'delayInput']) {
+    document.getElementById(id).addEventListener('input', () => {
+      clearTimeout(inputTimer);
+      inputTimer = setTimeout(() => applySettings('UPDATE_CONFIG'), 200);
     });
+  }
+  for (const id of ['numInput', 'delayInput', 'unitSelect', 'delayUnitSelect']) {
+    document.getElementById(id).addEventListener('change', () => commitSettings('UPDATE_CONFIG'));
+  }
+  document.getElementById('startBtn').addEventListener('click', () => commitSettings('START'));
+  document.getElementById('stopBtn').addEventListener('click', () => queueScanCommand(() => sendScanCommand('STOP')));
+  document.getElementById('clearBtn').addEventListener('click', () => editMatches('CLEAR_MATCHES'));
+  sortSelect.addEventListener('change', () => {
+    chrome.storage.local.set({ [SORT_KEY]: sortSelect.value }).catch((error) => setStatus(error.message));
+    renderMatches();
   });
 
-  // Periodically refresh elapsed timers
-  const REFRESH_INTERVAL_MS = 30000; // 30s
-  const timerId = setInterval(() => {
-    refreshFromStorage();
-  }, REFRESH_INTERVAL_MS);
-
-  window.addEventListener('unload', () => {
-    clearInterval(timerId);
-  });
+  setInterval(renderMatches, 30_000);
 });

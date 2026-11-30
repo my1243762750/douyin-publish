@@ -1,483 +1,28 @@
-// Douyin content script: parses current video info, checks publish time, and navigates
-
-// ===================== Video download functionality =====================
-
-// 【关键修复】统一圆环周长配置
-// 半径 r=42, 2 * PI * 42 ≈ 263.89
-const CIRCUMFERENCE = 263.89;
-
-// 存储视频资源URL的Map
-const videoResourcesMap = new Map();
-const downloadTasks = new Map();
-let downloadIdCounter = 0;
-
-// 下载队列和进度UI
-function createDownloadQueue() {
-  let queue = document.getElementById('douyin-download-queue');
-  if (!queue) {
-    queue = document.createElement('div');
-    queue.id = 'douyin-download-queue';
-    document.body.appendChild(queue);
-  }
-  return queue;
-}
-
-function createDownloadTaskItem(downloadId, fileName) {
-  const taskItem = document.createElement('div');
-  taskItem.className = 'download-task-item';
-  taskItem.innerHTML = `
-        <div class="task-progress">
-            <svg width="48" height="48" viewBox="0 0 48 48" class="task-circle">
-                <circle class="task-circle-bg" cx="24" cy="24" r="21" fill="none" stroke="rgba(255,255,255,0.1)" stroke-width="3" />
-                <circle data-circle-id="${downloadId}" class="task-circle-progress" cx="24" cy="24" r="21" fill="none" stroke="#3b82f6" stroke-width="3" stroke-linecap="round" stroke-dasharray="${CIRCUMFERENCE}" stroke-dashoffset="${CIRCUMFERENCE}" />
-            </svg>
-            <div class="task-circle-text" data-percentage-id="${downloadId}">0%</div>
-        </div>
-        
-        <div class="task-info">
-            <div class="task-filename" title="${fileName}">${fileName}</div>
-            <div class="task-status" data-status-id="${downloadId}">准备下载...</div>
-        </div>
-        
-        <button class="task-close-btn" data-close-id="${downloadId}" title="取消">✕</button>
-    `;
-  
-  const closeBtn = taskItem.querySelector(`[data-close-id="${downloadId}"]`);
-  if (closeBtn) {
-    closeBtn.addEventListener('click', () => removeDownloadTask(downloadId));
-  }
-  
-  return taskItem;
-}
-
-function createDownloadProgress(downloadId, fileName) {
-  const queue = createDownloadQueue();
-  const taskItem = createDownloadTaskItem(downloadId, fileName);
-  queue.appendChild(taskItem);
-  queue.classList.add('has-tasks');
-  
-  downloadTasks.set(downloadId, {
-    fileName,
-    percentage: 0,
-    status: 'downloading',
-    taskElement: taskItem
-  });
-  return downloadId;
-}
-
-function updateDownloadProgress(downloadId, percentage) {
-  const task = downloadTasks.get(downloadId);
-  if (!task) return;
-  
-  task.percentage = percentage;
-  const rounded = Math.round(percentage);
-  
-  const circle = task.taskElement.querySelector(`[data-circle-id="${downloadId}"]`);
-  const text = task.taskElement.querySelector(`[data-percentage-id="${downloadId}"]`);
-  const status = task.taskElement.querySelector(`[data-status-id="${downloadId}"]`);
-  
-  if (circle) {
-    const offset = CIRCUMFERENCE - (Math.min(percentage, 100) / 100 * CIRCUMFERENCE);
-    circle.style.strokeDashoffset = Math.max(0, offset);
-  }
-  
-  if (text) text.textContent = `${rounded}%`;
-  if (status) status.textContent = `正在下载...`;
-}
-
-function completeDownloadTask(downloadId) {
-  const task = downloadTasks.get(downloadId);
-  if (!task) return;
-  
-  task.status = 'completed';
-  
-  const statusText = task.taskElement.querySelector(`[data-status-id="${downloadId}"]`);
-  const circle = task.taskElement.querySelector(`[data-circle-id="${downloadId}"]`);
-  const text = task.taskElement.querySelector(`[data-percentage-id="${downloadId}"]`);
-
-  if (statusText) {
-    statusText.textContent = '下载完成';
-    statusText.style.color = '#4ade80';
-  }
-  
-  if (circle) {
-    circle.style.stroke = '#4ade80';
-    circle.style.strokeDashoffset = 0;
-    circle.style.filter = "drop-shadow(0 0 4px rgba(74, 222, 128, 0.6))";
-  }
-  
-  if (text) text.textContent = 'OK';
-  
-  setTimeout(() => {
-    if (task.taskElement) {
-      task.taskElement.classList.add('completed');
-      setTimeout(() => {
-        removeDownloadTask(downloadId);
-      }, 300);
-    }
-  }, 3000);
-}
-
-function removeDownloadTask(downloadId) {
-  const task = downloadTasks.get(downloadId);
-  if (!task) return;
-  if (task.taskElement) task.taskElement.remove();
-  downloadTasks.delete(downloadId);
-  const queue = document.getElementById('douyin-download-queue');
-  if (queue && queue.children.length === 0) {
-    queue.classList.remove('has-tasks');
-  }
-}
-
-// 获取文件扩展名
-function getExtension(contentType) {
-  if (contentType && contentType.includes('video/webm')) return '.webm';
-  if (contentType && contentType.includes('video/quicktime')) return '.mov';
-  return '.mp4';
-}
-
-// 下载Blob文件
-function downloadBlob(blob, fileName) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.style.display = 'none';
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => {
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }, 100);
-}
-
-// 核心下载函数
-async function videoDownload(url, name) {
-  if (url.startsWith('blob:')) {
-    const downloadId = `dl-${++downloadIdCounter}`;
-    createDownloadProgress(downloadId, name);
-    updateDownloadProgress(downloadId, 5); 
-    try {
-      const blob = await fetch(url).then(r => r.blob());
-      updateDownloadProgress(downloadId, 100);
-      downloadBlob(blob, name + '.mp4');
-      completeDownloadTask(downloadId);
-    } catch (e) {
-      console.error(e);
-      removeDownloadTask(downloadId);
-    }
-    return;
-  }
-
-  const downloadId = `dl-${++downloadIdCounter}`;
-  createDownloadProgress(downloadId, name);
-  updateDownloadProgress(downloadId, 0);
-
-  let extension = '.mp4';
-
-  try {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-    
-    extension = getExtension(response.headers.get('content-type'));
-    const contentLength = response.headers.get('content-length');
-    
-    // 估算大小 15MB
-    const total = contentLength ? parseInt(contentLength, 10) : (15 * 1024 * 1024);
-    
-    const reader = response.body.getReader();
-    const chunks = [];
-    let receivedLength = 0;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      
-      chunks.push(value);
-      receivedLength += value.length;
-      
-      const percentage = Math.min((receivedLength / total) * 100, 99.5);
-      updateDownloadProgress(downloadId, percentage);
-    }
-
-    const blob = new Blob(chunks, { type: 'video/mp4' });
-    updateDownloadProgress(downloadId, 100);
-    
-    setTimeout(() => {
-      downloadBlob(blob, `${name}${extension}`);
-      completeDownloadTask(downloadId);
-    }, 300);
-
-  } catch (error) {
-    console.error('Download failed:', error);
-    const task = downloadTasks.get(downloadId);
-    if (task) {
-      const status = task.taskElement.querySelector(`[data-status-id="${downloadId}"]`);
-      const circle = task.taskElement.querySelector(`[data-circle-id="${downloadId}"]`);
-      if (status) {
-        status.textContent = '下载失败';
-        status.style.color = '#ff4d4f';
-      }
-      if (circle) circle.style.stroke = '#ff4d4f';
-      setTimeout(() => removeDownloadTask(downloadId), 3000);
-    }
-  }
-}
-
-// 样式注入
-function injectDownloadStyles() {
-  // 使用新ID，确保样式更新
-  if (document.getElementById('douyin-progress-styles-v3')) return;
-  
-  const style = document.createElement('style');
-  style.id = 'douyin-progress-styles-v3';
-  style.textContent = `
-        /* 动画定义 */
-        @keyframes taskSlideIn {
-            from { opacity: 0; transform: translateY(20px) scale(0.96); }
-            to { opacity: 1; transform: translateY(0) scale(1); }
-        }
-        @keyframes taskFadeOut {
-            to { opacity: 0; transform: scale(0.95); }
-        }
-
-        /* 队列容器 */
-        #douyin-download-queue {
-            position: fixed;
-            bottom: 30px;
-            right: 30px;
-            z-index: 2147483647;
-            display: flex;
-            flex-direction: column;
-            gap: 14px;
-            pointer-events: none;
-            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Roboto, sans-serif;
-            -webkit-font-smoothing: antialiased; 
-        }
-
-        #douyin-download-queue.has-tasks {
-            pointer-events: auto;
-        }
-
-        /* 任务卡片 */
-        .download-task-item {
-            background: rgba(22, 22, 24, 0.92);
-            backdrop-filter: blur(16px);
-            -webkit-backdrop-filter: blur(16px);
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            border-radius: 14px;
-            padding: 16px 20px;
-            box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.6);
-            display: flex;
-            align-items: center;
-            gap: 16px;
-            pointer-events: auto;
-            animation: taskSlideIn 0.3s ease-out forwards;
-        }
-
-        .download-task-item.completed {
-            animation: taskFadeOut 0.3s ease-in forwards;
-        }
-
-        /* 进度环 */
-        .task-progress {
-            position: relative;
-            width: 48px;
-            height: 48px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-
-        .task-circle {
-            transform: rotate(-90deg);
-        }
-
-        .task-circle-progress {
-            transition: stroke-dashoffset 0.2s ease;
-        }
-
-        .task-circle-text {
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            font-size: 12px;
-            font-weight: 600;
-            color: #fff;
-            text-align: center;
-        }
-
-        /* 任务信息 */
-        .task-info {
-            flex: 1;
-            min-width: 0;
-        }
-
-        .task-filename {
-            font-size: 14px;
-            font-weight: 500;
-            color: #fff;
-            line-height: 1.4;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            margin-bottom: 4px;
-        }
-
-        .task-status {
-            font-size: 12px;
-            color: rgba(255, 255, 255, 0.6);
-            line-height: 1.3;
-        }
-
-        /* 关闭按钮 */
-        .task-close-btn {
-            background: transparent;
-            border: none;
-            width: 24px;
-            height: 24px;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 16px;
-            color: rgba(255, 255, 255, 0.4);
-            cursor: pointer;
-            transition: all 0.2s ease;
-            flex-shrink: 0;
-        }
-
-        .task-close-btn:hover {
-            background: rgba(255, 255, 255, 0.1);
-            color: #fff;
-        }
-    `;
-  document.head.appendChild(style);
-}
-
-function initVideoResources() {
-  try {
-    // 注入下载样式
-    injectDownloadStyles();
-    
-    chrome.runtime.sendMessage({ type: 'GET_VIDEO_RESOURCES' }, (resources) => {
-      if (chrome.runtime.lastError) return;
-      if (resources && Array.isArray(resources)) {
-        resources.forEach(url => {
-          videoResourcesMap.set(url, { timestamp: Date.now(), url: url });
-        });
-      }
-    });
-  } catch (e) {
-    // 忽略上下文错误
-  }
-}
-
-// 初始化视频资源
-initVideoResources();
-
-// 在页面加载完成后再次初始化
-window.addEventListener('load', () => {
-  setTimeout(initVideoResources, 1000);
-});
-
-// 监听页面URL变化，重新初始化资源
-let lastUrl = location.href;
-new MutationObserver(() => {
-  const currentUrl = location.href;
-  if (currentUrl !== lastUrl) {
-    lastUrl = currentUrl;
-    setTimeout(initVideoResources, 1000);
-  }
-}).observe(document, { subtree: true, childList: true });
-
-// 定期刷新视频资源
-setInterval(initVideoResources, 30000); // 每30秒刷新一次
-
-// 获取最佳质量的视频URL
-function getBestQualityUrl(urls) {
-  let maxBr = 0;
-  let bestUrl = urls[0];
-  urls.forEach(url => {
-    try {
-      const match = url.match(/[?&]br=(\d+)/);
-      if (match) {
-        const br = parseInt(match[1], 10);
-        if (br > maxBr) { maxBr = br; bestUrl = url; }
-      }
-    } catch (e) {}
-  });
-  return bestUrl;
-}
-
-// 获取当前活跃视频的源信息
-async function getDouyinActiveVideoSource() {
-  const activeContainer = document.querySelector('div[data-e2e="feed-active-video"]');
-  const vid = activeContainer?.getAttribute('data-e2e-vid');
-  
-  let targetUrl = null;
-  if (vid) {
-    const matched = Array.from(videoResourcesMap.keys()).filter(u => u.includes(vid));
-    if (matched.length) targetUrl = getBestQualityUrl(matched);
-  }
-  
-  if (!targetUrl && activeContainer) {
-    const videoEl = activeContainer.querySelector('video');
-    if (videoEl) {
-      const sources = videoEl.querySelectorAll('source');
-      for (let s of sources) {
-        if (s.src) { targetUrl = s.src; break; }
-      }
-      if (!targetUrl && videoEl.src) targetUrl = videoEl.src;
-    }
-  }
-
-  // 获取作者名称
-  const authorInfo = getAuthorInfo();
-  const authorName = authorInfo?.authorName || '抖音视频';
-
-  return {
-    url: targetUrl,
-    accountName: authorName
-  };
-}
-
-// 处理下载请求，支持传入vid和authorName参数
-async function handleDownload(vid = null, authorName = null) {
-  let targetUrl = null;
-  let accountName = authorName || '抖音视频';
-  
-  // 如果提供了vid，直接使用它查找资源
-  if (vid) {
-    const matched = Array.from(videoResourcesMap.keys()).filter(u => u.includes(vid));
-    if (matched.length) {
-      targetUrl = getBestQualityUrl(matched);
-    }
-  } 
-  // 否则使用当前活跃视频的源信息
-  else {
-    const downloadInfo = await getDouyinActiveVideoSource();
-    if (downloadInfo && downloadInfo.url) {
-      targetUrl = downloadInfo.url;
-      accountName = downloadInfo.accountName;
-    }
-  }
-  
-  if (targetUrl) {
-    // 使用作者名称作为文件名
-    const safeName = accountName.replace(/[\\/:*?"<>|]/g, '').trim().substring(0, 50);
-    // 调用新的下载函数
-    await videoDownload(targetUrl, safeName);
-    return true;
-  } else {
-    return false;
-  }
-}
-
-// ===================== Reused parsing helpers (from src/index.js) =====================
 function getVideoRootContainer() {
   return document.querySelector('[data-e2e="feed-active-video"]');
+}
+
+function getAuthorProfileUrl(videoContainer, nameElement) {
+  const avatar = videoContainer.querySelector('[data-e2e="video-avatar"]');
+  const links = [
+    avatar?.closest('a[href]'),
+    avatar?.querySelector('a[href]'),
+    nameElement?.closest('a[href]'),
+    nameElement?.querySelector('a[href]'),
+  ];
+
+  for (const link of links) {
+    if (!link || !videoContainer.contains(link)) continue;
+    try {
+      const url = new URL(link.href);
+      if (url.origin === location.origin && /^\/user\/[\w-]+\/?$/.test(url.pathname)) {
+        return `${url.origin}${url.pathname}`;
+      }
+    } catch {
+      // Skip malformed links and check the next author element.
+    }
+  }
+  return null;
 }
 
 function getAuthorInfo() {
@@ -485,7 +30,6 @@ function getAuthorInfo() {
   if (!videoContainer) return { authorName: null, authorUrl: null };
 
   const nameElement = videoContainer.querySelector('[data-e2e="feed-video-nickname"]');
-  if (!nameElement) return { authorName: null, authorUrl: null };
 
   // Build name from text nodes + <img alt> (for emoji-as-name cases)
   function gatherNameFromNode(root) {
@@ -507,16 +51,12 @@ function getAuthorInfo() {
     return result;
   }
 
-  let combined = gatherNameFromNode(nameElement).replace(/\s+/g, ' ').trim();
+  let combined = nameElement ? gatherNameFromNode(nameElement).replace(/\s+/g, ' ').trim() : '';
   if (combined.startsWith('@')) combined = combined.slice(1).trim();
-  const processedName = combined;
-
-  const avatarContainer = videoContainer.querySelector('[data-e2e="video-avatar"]');
-  const avatarLink = avatarContainer ? avatarContainer.querySelector('a') : null;
 
   return {
-    authorName: processedName || null,
-    authorUrl: avatarLink ? avatarLink.href : null,
+    authorName: combined || null,
+    authorUrl: getAuthorProfileUrl(videoContainer, nameElement),
   };
 }
 
@@ -608,319 +148,283 @@ function getVideoAllInfo() {
   };
 }
 
-function computeMinutesAgo(publishTimeText) {
-  if (!publishTimeText) return null;
-  let minutesAgo = null;
-  const now = new Date();
-  const currentYear = now.getFullYear();
-  const dateMatch = publishTimeText.match(/^(\d+)月(\d+)日$/);
-  if (dateMatch) {
-    const month = parseInt(dateMatch[1], 10) - 1;
-    const day = parseInt(dateMatch[2], 10);
-    const publishDate = new Date(currentYear, month, day);
-    const timeDiff = now - publishDate;
-    const dayDiff = Math.floor(timeDiff / (1000 * 60 * 60 * 24));
-    minutesAgo = dayDiff * 1440;
-  }
-  const relativeMatch = publishTimeText.match(/^(\d+)\s*(分钟前|小时前|天前|周前)$/);
-  if (relativeMatch) {
-    const value = parseInt(relativeMatch[1], 10);
-    const timeUnit = relativeMatch[2];
-    const unitMap = { 分钟前: 1, 小时前: 60, 天前: 1440, 周前: 10080 };
-    minutesAgo = value * unitMap[timeUnit];
-  }
-  if (publishTimeText === '刚刚') minutesAgo = 1;
-  return minutesAgo;
-}
-
-function isPublishedWithin(num, unit) {
-  const publishTimeText = getPublishTime();
-  const minutesAgo = computeMinutesAgo(publishTimeText);
-  if (minutesAgo === null) return null;
-  const targetUnitMap = { minute: 1, hour: 60, day: 1440, week: 10080 };
-  if (!targetUnitMap[unit]) return null;
-  const targetMinutes = num * targetUnitMap[unit];
-  return minutesAgo <= targetMinutes;
-}
-
-// ===================== Navigation helpers =====================
-function getActiveScrollContainer() {
-  const containers = Array.from(document.querySelectorAll('.route-scroll-container'));
-  return containers.find((container) => getComputedStyle(container).display !== 'none') || null;
-}
-
-function switchToNextVideo() {
-  // 方法1: 使用键盘下箭头键（优先，更接近原箭头点击行为）
-  try {
-    // 确保页面有焦点
-    if (document.activeElement && document.activeElement !== document.body) {
-      document.activeElement.focus();
-    } else {
-      document.body.focus();
-    }
-    
-    // 获取视频容器或body作为事件目标
-    const validContainer = getActiveScrollContainer();
-    const targetElement = validContainer || document.body;
-    
-    // 创建并分发键盘下箭头键事件（模拟真实按键）
-    const keyDownEvent = new KeyboardEvent('keydown', {
-      key: 'ArrowDown',
-      code: 'ArrowDown',
-      keyCode: 40,
-      which: 40,
-      bubbles: true,
-      cancelable: true,
-      view: window,
-      composed: true
+function getCurrentMedia(vid) {
+  const root = getVideoRootContainer();
+  const onOriginalPage = location.pathname.match(/^\/video\/(\d+)\/?$/)?.[1] === vid;
+  let video;
+  if (root?.getAttribute('data-e2e-vid') === vid) {
+    video = root.querySelector('video');
+  } else if (!root && onOriginalPage) {
+    const players = Array.from(document.querySelectorAll('video')).filter((player) => {
+      const bounds = player.getBoundingClientRect();
+      return bounds.width > 0 && bounds.height > 0;
     });
-    
-    const keyUpEvent = new KeyboardEvent('keyup', {
-      key: 'ArrowDown',
-      code: 'ArrowDown',
-      keyCode: 40,
-      which: 40,
-      bubbles: true,
-      cancelable: true,
-      view: window,
-      composed: true
-    });
-    
-    // 先触发keydown，再触发keyup（模拟真实按键顺序）
-    const keyDownResult = targetElement.dispatchEvent(keyDownEvent);
-    const keyUpResult = targetElement.dispatchEvent(keyUpEvent);
-    
-    // 如果事件被取消，说明可能被拦截，尝试滚动方式
-    if (!keyDownResult || !keyUpResult) {
-      throw new Error('键盘事件被取消');
-    }
-    
-    return true;
-  } catch (error) {
-    console.warn('键盘事件模拟失败，尝试滚动方式:', error);
-    
-    // 方法2: 如果键盘事件失败，使用滚动方式
+    if (players.length === 1) [video] = players;
+  }
+  if (!video && !onOriginalPage) return null;
+
+  const urls = video
+    ? [video.currentSrc, video.src, ...Array.from(video.querySelectorAll('source'), (source) => source.src)]
+    : [];
+  if (onOriginalPage) {
+    const addMedia = ({ detail }) => {
+      if (detail?.vid === vid && Array.isArray(detail.urls)) urls.push(...detail.urls.slice(0, 12));
+    };
+    document.addEventListener('freshdouyin:media', addMedia);
     try {
-      const validContainer = getActiveScrollContainer();
-      if (!validContainer) {
-        // 如果没有找到容器，尝试滚动window
-        const currentScrollTop = window.scrollY || document.documentElement.scrollTop;
-        const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
-        window.scrollTo({
-          top: currentScrollTop + viewportHeight,
-          behavior: 'smooth'
-        });
-        return true;
-      }
-      
-      // 获取当前滚动位置
-      const currentScrollTop = validContainer.scrollTop || 0;
-      const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
-      const containerHeight = validContainer.clientHeight || viewportHeight;
-      
-      // 向下滚动一个容器高度
-      const scrollAmount = containerHeight;
-      const targetScrollTop = currentScrollTop + scrollAmount;
-      
-      // 平滑滚动到目标位置
-      if (validContainer.scrollTo) {
-        validContainer.scrollTo({
-          top: targetScrollTop,
-          behavior: 'smooth'
-        });
-      } else {
-        validContainer.scrollTop = targetScrollTop;
-      }
-      
-      return true;
-    } catch (scrollError) {
-      console.warn('滚动方式也失败:', scrollError);
-      return false;
+      document.dispatchEvent(new CustomEvent('freshdouyin:request-media', { detail: vid }));
+    } finally {
+      document.removeEventListener('freshdouyin:media', addMedia);
     }
   }
+  const sources = [...new Set(urls.filter((url) => typeof url === 'string' && url.startsWith('https://')))];
+  return sources.length ? { vid, urls: sources } : null;
 }
 
-// ===================== Scanning loop state =====================
-let isScanning = false;
-let currentConfig = { num: 3, unit: 'day', delaySeconds: 3 };
-let lastMatchKeySet = new Set();
+const NEXT_VIDEO_CONTROL = '[data-e2e="video-switch-next-arrow"]';
+const SWITCH_TIMEOUT_MS = 1500;
+const MAX_TIMER_MS = 2_147_483_647;
+let currentConfig = DEFAULT_SCAN_CONFIG;
+let activeScan = null;
+let scanStatus = '未开始';
 
-function wait(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function buildItemKey(info) {
-  const author = info?.author?.authorName || '';
-  const time = info?.publishTime || '';
-  const text = info?.description?.text || '';
-  return `${author}__${time}__${text}`;
-}
-
-async function appendMatchToStorage(item) {
+function wait(ms, scan, interruptible = false) {
+  const { signal } = scan.controller;
+  if (signal.aborted) return Promise.resolve();
   return new Promise((resolve) => {
-    chrome.storage.local.get({ douyinPublish_matches: [] }, (data) => {
-      const list = Array.isArray(data.douyinPublish_matches) ? data.douyinPublish_matches : [];
-      list.push(item);
-      chrome.storage.local.set({ douyinPublish_matches: list }, () => resolve());
-    });
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      if (scan.wake === finish) scan.wake = null;
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal.addEventListener('abort', finish, { once: true });
+    if (interruptible) scan.wake = finish;
   });
 }
 
-async function scanOnceAndMaybeRecord() {
-  const info = getVideoAllInfo();
-  if (!info) return { status: 'no-video' };
+function getActiveScrollContainer() {
+  return Array.from(document.querySelectorAll('.route-scroll-container'))
+    .find((container) => container.getClientRects().length) || null;
+}
 
-  const within = isPublishedWithin(currentConfig.num, currentConfig.unit);
-  if (within === null) return { status: 'unparsable' };
-
-  if (within) {
-    const match = {
-      id: `${Date.now()}:${Math.random().toString(36).slice(2)}`,
-      url: location.href,
-      timestamp: Date.now(),
-      matchedAt: Date.now(),
-      authorName: info.author?.authorName || null,
-      authorUrl: info.author?.authorUrl || null,
-      publishTime: info.publishTime || null,
-      minutesAgo: computeMinutesAgo(info.publishTime) ?? null,
-      descriptionText: info.description?.text || null,
-      tags: info.description?.tags || [],
-      likeCount: info.interactions?.likeCount || null,
-      commentCount: info.interactions?.commentCount || null,
-      favoriteCount: info.interactions?.favoriteCount || null,
-      shareCount: info.interactions?.shareCount || null,
-      // 保存vid用于后续下载
-      vid: info.vid || null,
-      // Snapshot numeric values at match time, to compute popularity rate
-      metricsSnapshot: {
-        like: info.interactions?.likeCount || null,
-        comment: info.interactions?.commentCount || null,
-        favorite: info.interactions?.favoriteCount || null,
-        share: info.interactions?.shareCount || null,
-      },
+function getFeedPosition() {
+  const root = getVideoRootContainer();
+  if (root) {
+    return {
+      vid: root.getAttribute('data-e2e-vid'),
+      element: root.closest('[data-e2e="feed-item"]') || root,
     };
-    const key = buildItemKey(info);
-    if (!lastMatchKeySet.has(key)) {
-      lastMatchKeySet.add(key);
-      await appendMatchToStorage(match);
-      chrome.runtime.sendMessage({ type: 'MATCH_ADDED', payload: match });
-    }
-    return { status: 'matched' };
   }
 
-  return { status: 'not-matched' };
+  const container = getActiveScrollContainer();
+  if (!container) return null;
+  // A live card in between videos can have a visible slide without a video ID.
+  const center = window.innerHeight / 2;
+  const element = Array.from(container.querySelectorAll('[data-e2e="feed-item"]')).find((item) => {
+    const bounds = item.getBoundingClientRect();
+    return bounds.top <= center && bounds.bottom > center;
+  });
+  return element ? { vid: null, element } : null;
 }
 
-async function scanLoop() {
-  if (isScanning) return;
-  isScanning = true;
-  while (isScanning) {
-    const result = await scanOnceAndMaybeRecord();
-    // Wait briefly to ensure DOM is stable before navigation or next check
-    await wait(500);
-
-    if (!isScanning) break;
-
-    // Navigate to next video and wait configured delay
-    const clicked = switchToNextVideo();
-    if (!clicked) {
-      // If we cannot navigate, pause and retry; if still not, stop
-      await wait(1500);
-      const retried = switchToNextVideo();
-      if (!retried) {
-        isScanning = false;
-        break;
-      }
-    }
-
-    // Allow video DOM to update
-    const delayMs = Math.max(0, Number(currentConfig.delaySeconds || 0)) * 1000;
-    await wait(delayMs || 0);
-  }
+function hasAdvanced(previous, next) {
+  if (!next) return false;
+  if (!previous) return true;
+  if (previous.vid && next.vid) return previous.vid !== next.vid;
+  return previous.element !== next.element;
 }
 
-// ===================== Message handling from popup =====================
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (!message || !message.type) return;
+async function waitForPosition(scan, previous = null) {
+  const deadline = performance.now() + SWITCH_TIMEOUT_MS;
+  while (activeScan === scan) {
+    const current = getFeedPosition();
+    if (hasAdvanced(previous, current)) return current;
+    if (performance.now() >= deadline) break;
+    await wait(75, scan);
+  }
+  return null;
+}
 
-  if (message.type === 'START') {
-    // If payload is provided, merge into currentConfig; otherwise keep existing
-    if (message.payload && typeof message.payload === 'object') {
-      const { num, unit, delaySeconds } = message.payload;
-      const allowedUnits = { minute: 1, hour: 1, day: 1, week: 1 };
-      if (typeof num === 'number' && !Number.isNaN(num) && num > 0) {
-        currentConfig.num = num;
-      }
-      if (typeof unit === 'string' && allowedUnits[unit]) {
-        currentConfig.unit = unit;
-      }
-      if (typeof delaySeconds === 'number' && !Number.isNaN(delaySeconds) && delaySeconds >= 0) {
-        currentConfig.delaySeconds = delaySeconds;
-      }
+async function switchToNextVideo(scan, previous) {
+  const container = getActiveScrollContainer();
+  const next = Array.from(document.querySelectorAll(NEXT_VIDEO_CONTROL)).find((button) =>
+    button.getClientRects().length && !button.disabled && button.getAttribute('aria-disabled') !== 'true');
+  if (next) {
+    next.click();
+  } else {
+    const target = container || previous.element;
+    for (const type of ['keydown', 'keyup']) {
+      target.dispatchEvent(new KeyboardEvent(type, {
+        key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true, cancelable: true,
+      }));
     }
-    if (!isScanning) scanLoop();
-    sendResponse({ ok: true, isScanning: true, currentConfig });
-    return; // sync response ok
   }
 
-  if (message.type === 'STOP') {
-    isScanning = false;
-    sendResponse({ ok: true, isScanning: false });
+  const switched = await waitForPosition(scan, previous);
+  if (switched || activeScan !== scan) return switched;
+
+  const scrollArea = container || document.scrollingElement;
+  if (!scrollArea?.clientHeight) return null;
+  scrollArea.scrollBy({ top: scrollArea.clientHeight, behavior: 'smooth' });
+  return waitForPosition(scan, previous);
+}
+
+function setScanStatus(status) {
+  if (scanStatus === status) return;
+  scanStatus = status;
+  chrome.runtime.sendMessage({ type: 'SCAN_STATUS_CHANGED', status }).catch(() => {});
+}
+
+function endScan(scan, status) {
+  if (activeScan !== scan) return;
+  activeScan = null;
+  scan.controller.abort();
+  setScanStatus(status);
+}
+
+async function recordCurrentMatch(scan) {
+  if (activeScan !== scan) return;
+  const info = getVideoAllInfo();
+  if (!VIDEO_ID_PATTERN.test(info?.vid || '')) return;
+
+  const matchedAt = Date.now();
+  const publishedAt = parsePublishedAt(info.publishTime, matchedAt);
+  if (publishedAt === null) return;
+  const minutesAgo = (matchedAt - publishedAt) / MINUTE_MS;
+  if (minutesAgo > currentConfig.num * RANGE_UNIT_MINUTES[currentConfig.unit]) return;
+
+  const { author, description, interactions, vid } = info;
+  const result = await chrome.runtime.sendMessage({
+    type: 'STORE_MATCH',
+    item: {
+      id: vid,
+      vid,
+      url: getVideoUrl(vid),
+      timestamp: matchedAt,
+      matchedAt,
+      publishedAt,
+      minutesAgo,
+      authorName: author.authorName,
+      authorUrl: author.authorUrl,
+      publishTime: info.publishTime,
+      descriptionText: description.text,
+      tags: description.tags,
+      ...interactions,
+      metricsSnapshot: {
+        like: interactions.likeCount,
+        comment: interactions.commentCount,
+        favorite: interactions.favoriteCount,
+        share: interactions.shareCount,
+      },
+    },
+  });
+  if (!result?.ok) throw new Error(result?.error || '无法保存采集记录');
+}
+
+async function scanLoop(scan) {
+  let position = await waitForPosition(scan);
+  if (!position) {
+    endScan(scan, '当前页面没有可采集的视频');
     return;
   }
 
-  if (message.type === 'CLEAR') {
-    lastMatchKeySet.clear();
-    chrome.storage.local.set({ douyinPublish_matches: [] }, () => {
-      sendResponse({ ok: true });
+  while (activeScan === scan) {
+    const startedAt = performance.now();
+    if (position.vid && !getPublishTime()) await wait(250, scan);
+    await recordCurrentMatch(scan);
+
+    while (activeScan === scan) {
+      const remaining = currentConfig.delaySeconds * 1000 - (performance.now() - startedAt);
+      if (remaining <= 0) break;
+      await wait(Math.min(remaining, MAX_TIMER_MS), scan, true);
+    }
+    if (activeScan !== scan) return;
+
+    const current = getFeedPosition();
+    if (hasAdvanced(position, current)) {
+      position = current;
+      continue;
+    }
+
+    scan.switching = true;
+    position = await switchToNextVideo(scan, current || position);
+    scan.switching = false;
+    if (!position) {
+      endScan(scan, '无法切换到下一条视频');
+      return;
+    }
+  }
+}
+
+function applyScanConfig(config) {
+  const rangeChanged = currentConfig.num !== config.num || currentConfig.unit !== config.unit;
+  const intervalChanged = currentConfig.delaySeconds !== config.delaySeconds;
+  currentConfig = config;
+
+  const scan = activeScan;
+  if (!scan) return;
+  if (rangeChanged && !scan.switching) {
+    recordCurrentMatch(scan).catch(() => endScan(scan, '保存失败，采集已停止'));
+  }
+  if (intervalChanged) scan.wake?.();
+}
+
+function findLiveFortuneRooms() {
+  if (!/^\/follow\/?$/.test(getDouyinUrl(location.href)?.pathname || '')) {
+    return { ok: false, error: '请打开抖音关注页后重试' };
+  }
+  const liveList = Array.from(document.querySelectorAll('div + ul')).find((list) =>
+    /^正在直播\s*[(（]\s*[\d,]+\s*[)）]$/.test(list.previousElementSibling.textContent.trim()));
+  if (!liveList) return { ok: false, error: '暂未读到开播列表' };
+  const rooms = new Map();
+  for (const link of liveList.querySelectorAll(':scope > li > a[href]')) {
+    const url = parseUrl(link.href);
+    if (url?.origin !== DOUYIN_LIVE_ORIGIN || url.username || url.password) continue;
+    const roomId = url.pathname.match(/^\/(\d+)\/?$/)?.[1];
+    if (!roomId || rooms.has(roomId)) continue;
+    const badge = Array.from(link.querySelectorAll('img + span')).find((label) => {
+      if (!/^(?:超级)?福袋$/.test(label.textContent.trim())) return false;
+      const { width, height } = label.getBoundingClientRect();
+      return width > 0 && height > 0 && getComputedStyle(label).visibility === 'visible';
     });
-    return true; // async
+    if (!badge) continue;
+    const name = badge.parentElement.previousElementSibling?.innerText.trim() || `直播间 ${roomId}`;
+    rooms.set(roomId, { roomId, name, badge: badge.textContent.trim() });
   }
+  return { ok: true, rooms: [...rooms.values()] };
+}
 
-  if (message.type === 'UPDATE_CONFIG') {
-    const { num, unit, delaySeconds } = message.payload || {};
-    if (typeof num === 'number' && !Number.isNaN(num) && num > 0) currentConfig.num = num;
-    if (typeof unit === 'string') currentConfig.unit = unit;
-    if (typeof delaySeconds === 'number' && !Number.isNaN(delaySeconds) && delaySeconds >= 0) {
-      currentConfig.delaySeconds = delaySeconds;
-    }
-    sendResponse({ ok: true, currentConfig });
-    return;
-  }
-
-  if (message.type === 'RECHECK') {
-    // Re-run the match once with current configuration, without navigating
-    (async () => {
-      const result = await scanOnceAndMaybeRecord();
-      sendResponse({ ok: true, result });
-    })();
-    return true; // async
-  }
-
-  if (message.type === 'STATUS') {
-    sendResponse({ ok: true, isScanning, currentConfig });
-    return;
-  }
-
-  // 处理下载请求
-  if (message.type === 'DOWNLOAD') {
-    (async () => {
-      const { vid, authorName } = message.payload || {};
-      const success = await handleDownload(vid, authorName);
-      sendResponse({ ok: success });
-    })();
-    return true; // async
-  }
-  
-  // 处理来自background的下载请求（点击插件图标）
-  if (message.action === 'download') {
-    handleDownload();
-    return true;
-  }
-
-  // 处理来自background的新视频资源
-  if (message.type === 'NEW_VIDEO_RESOURCE') {
-    videoResourcesMap.set(message.url, { timestamp: Date.now(), url: message.url });
-    return;
+chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+  switch (message?.type) {
+    case 'FIND_LIVE_FORTUNE_ROOMS':
+      respond(findLiveFortuneRooms());
+      return;
+    case 'GET_CURRENT_MEDIA':
+      respond(getCurrentMedia(message.vid));
+      return;
+    case 'STATUS':
+      respond({ ok: true, status: scanStatus });
+      return;
+    case 'STOP':
+      if (activeScan) endScan(activeScan, '已停止');
+      setScanStatus('已停止');
+      respond({ ok: true, status: scanStatus });
+      return;
+    case 'START':
+    case 'UPDATE_CONFIG':
+      if (!isScanConfig(message.config)) {
+        respond({ ok: false, error: '时间设置无效' });
+        return;
+      }
+      applyScanConfig(message.config);
+      if (message.type === 'START' && !activeScan) {
+        const scan = { controller: new AbortController(), wake: null, switching: false };
+        activeScan = scan;
+        setScanStatus('匹配中');
+        scanLoop(scan).catch(() => endScan(scan, '采集失败，请重新开始'));
+      }
+      respond({ ok: true, status: scanStatus });
   }
 });

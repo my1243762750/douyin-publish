@@ -12,7 +12,7 @@
         <div class="row">
           <label>时间范围：</label>
           <div class="input-group">
-            <input id="numInput" type="number" min="1" value="3" />
+            <input id="numInput" type="number" min="0" step="any" value="3" />
             <select id="unitSelect">
               <option value="minute">分钟内</option>
               <option value="hour" selected>小时内</option>
@@ -24,7 +24,7 @@
         <div class="row">
           <label>切换间隔：</label>
           <div class="input-group">
-            <input id="delayInput" type="number" min="0" value="3" />
+            <input id="delayInput" type="number" min="0" step="any" value="3" />
             <select id="delayUnitSelect">
               <option value="second">秒</option>
               <option value="minute">分</option>
@@ -52,9 +52,10 @@
       <div class="list">
         <div class="list-header">
           <div class="list-left">
-            <div class="status" id="statusText">状态：未开始</div>
+            <div class="status" id="statusText" role="status">状态：未开始</div>
           </div>
           <div class="list-actions">
+            <button id="findFortuneBtn" type="button" aria-haspopup="dialog">发现福袋</button>
             <button id="startBtn" title="开始">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <polygon points="5 3 19 12 5 21 5 3"></polygon>
@@ -79,6 +80,17 @@
       </div>
     </div>
 
+    <dialog id="fortuneDialog" aria-labelledby="fortuneHeading">
+      <header>
+        <h3 id="fortuneHeading">直播福袋</h3>
+        <form method="dialog"><button aria-label="关闭" autofocus>关闭</button></form>
+      </header>
+      <p id="fortuneStatus" role="status"></p>
+      <ul id="fortuneRooms" class="fortune-rooms" aria-label="有福袋的直播间" hidden></ul>
+      <button id="nextFortuneBtn" type="button">再找一批</button>
+    </dialog>
+
+    <script src="shared.js"></script>
     <script src="popup.js"></script>
   </body>
   </html>
