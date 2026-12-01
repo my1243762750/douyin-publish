@@ -1,5 +1,17 @@
 function getVideoRootContainer() {
-  return document.querySelector('[data-e2e="feed-active-video"]');
+  const selector = '[data-e2e="feed-active-video"]';
+  const first = document.querySelector(selector);
+  if (!first) return null;
+  const inView = (node) => {
+    const rect = node.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight;
+  };
+  return inView(first) ? first : Array.from(document.querySelectorAll(selector)).find(inView) || null;
+}
+
+function feedVideoId(root) {
+  return root.getAttribute('data-e2e-vid') ||
+    root.querySelector('[data-e2e="video-info"][data-e2e-aweme-id]')?.getAttribute('data-e2e-aweme-id') || null;
 }
 
 function getAuthorProfileUrl(videoContainer, nameElement) {
@@ -133,7 +145,7 @@ function getShareCount() {
 function getVideoAllInfo() {
   const videoContainer = getVideoRootContainer();
   if (!videoContainer) return null;
-  const vid = videoContainer.getAttribute('data-e2e-vid');
+  const vid = feedVideoId(videoContainer);
   return {
     author: getAuthorInfo(),
     publishTime: getPublishTime(),
@@ -182,7 +194,7 @@ function getCurrentMedia(vid) {
 }
 
 const NEXT_VIDEO_CONTROL = '[data-e2e="video-switch-next-arrow"]';
-const SWITCH_TIMEOUT_MS = 1500;
+const SWITCH_TIMEOUT_MS = 2500;
 const MAX_TIMER_MS = 2_147_483_647;
 let currentConfig = DEFAULT_SCAN_CONFIG;
 let activeScan = null;
@@ -213,7 +225,7 @@ function getFeedPosition() {
   const root = getVideoRootContainer();
   if (root) {
     return {
-      vid: root.getAttribute('data-e2e-vid'),
+      vid: feedVideoId(root),
       element: root.closest('[data-e2e="feed-item"]') || root,
     };
   }
@@ -232,43 +244,71 @@ function getFeedPosition() {
 function hasAdvanced(previous, next) {
   if (!next) return false;
   if (!previous) return true;
-  if (previous.vid && next.vid) return previous.vid !== next.vid;
+  if (next.vid) return previous.vid !== next.vid;
   return previous.element !== next.element;
 }
 
-async function waitForPosition(scan, previous = null) {
-  const deadline = performance.now() + SWITCH_TIMEOUT_MS;
+async function waitForPosition(scan, previous = null, timeout = SWITCH_TIMEOUT_MS, poll = 75) {
+  const deadline = performance.now() + timeout;
   while (activeScan === scan) {
     const current = getFeedPosition();
     if (hasAdvanced(previous, current)) return current;
     if (performance.now() >= deadline) break;
-    await wait(75, scan);
+    await wait(Math.min(poll, deadline - performance.now()), scan);
   }
   return null;
 }
 
-async function switchToNextVideo(scan, previous) {
-  const container = getActiveScrollContainer();
-  const next = Array.from(document.querySelectorAll(NEXT_VIDEO_CONTROL)).find((button) =>
-    button.getClientRects().length && !button.disabled && button.getAttribute('aria-disabled') !== 'true');
+async function switchToNextVideo(scan, previous, cardElement) {
+  const container = cardElement.closest('.route-scroll-container') || getActiveScrollContainer();
+  const next = Array.from(document.querySelectorAll(NEXT_VIDEO_CONTROL)).find((button) => {
+    const route = button.closest('.route-scroll-container');
+    return (!route || route === container) && button.getClientRects().length &&
+      !button.disabled && button.getAttribute('aria-disabled') !== 'true';
+  });
   if (next) {
     next.click();
-  } else {
-    const target = container || previous.element;
-    for (const type of ['keydown', 'keyup']) {
-      target.dispatchEvent(new KeyboardEvent(type, {
-        key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true, cancelable: true,
-      }));
-    }
+    const switched = await waitForPosition(scan, previous);
+    if (switched || activeScan !== scan) return switched;
+  }
+  const current = getFeedPosition();
+  if (!current || hasAdvanced(previous, current)) return current;
+  const target = current.element.closest('.route-scroll-container') || current.element;
+  for (const type of ['keydown', 'keyup']) {
+    target.dispatchEvent(new KeyboardEvent(type, {
+      key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40,
+      bubbles: true, cancelable: true, composed: true, view: window,
+    }));
   }
 
   const switched = await waitForPosition(scan, previous);
   if (switched || activeScan !== scan) return switched;
 
-  const scrollArea = container || document.scrollingElement;
-  if (!scrollArea?.clientHeight) return null;
+  const card = getFeedPosition();
+  if (!card || hasAdvanced(previous, card)) return card;
+  const scrollArea = card.element.closest('.route-scroll-container') || document.scrollingElement;
+  if (!scrollArea?.clientHeight || scrollArea.scrollHeight <= scrollArea.clientHeight) return null;
   scrollArea.scrollBy({ top: scrollArea.clientHeight, behavior: 'smooth' });
   return waitForPosition(scan, previous);
+}
+
+async function advanceFeed(scan, previous) {
+  let retryDelay = 2000;
+  while (activeScan === scan) {
+    const visible = getFeedPosition();
+    if (hasAdvanced(previous, visible)) return visible;
+    if (visible) {
+      scan.switching = true;
+      const switched = await switchToNextVideo(scan, previous, visible.element);
+      scan.switching = false;
+      if (switched || activeScan !== scan) return switched;
+    }
+    setScanStatus('等待下一条，自动重试中');
+    const late = await waitForPosition(scan, previous, retryDelay, 250);
+    if (late) return late;
+    retryDelay = Math.min(30000, retryDelay * 2);
+  }
+  return null;
 }
 
 function setScanStatus(status) {
@@ -342,19 +382,9 @@ async function scanLoop(scan) {
     }
     if (activeScan !== scan) return;
 
-    const current = getFeedPosition();
-    if (hasAdvanced(position, current)) {
-      position = current;
-      continue;
-    }
-
-    scan.switching = true;
-    position = await switchToNextVideo(scan, current || position);
-    scan.switching = false;
-    if (!position) {
-      endScan(scan, '无法切换到下一条视频');
-      return;
-    }
+    position = await advanceFeed(scan, position);
+    if (activeScan !== scan) return;
+    setScanStatus('匹配中');
   }
 }
 

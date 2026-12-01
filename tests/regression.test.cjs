@@ -32,24 +32,31 @@ function command(listeners, message, sender = {}) {
   return new Promise((resolve) => listeners.emit(message, sender, resolve));
 }
 
-function createScanner({ switchWorks = true } = {}) {
+function createScanner({ switchWorks = true, keyboardWorks = false } = {}) {
   let now = 0;
   let id = 1;
   let current = '100';
   const timers = new Map();
   const stored = [];
+  const actions = [];
+  const card = { closest: () => null, dispatchEvent(event) {
+    actions.push(event.type);
+    if (keyboardWorks && event.type === 'keydown') current = String(Number(current) + 1);
+  } };
   const listener = event();
   const run = load('content.js', {
+    window: {}, KeyboardEvent: class { constructor(type) { this.type = type; } },
     performance: { now: () => now },
     setTimeout(fn, delay) { timers.set(id, { fn, at: now + delay }); return id++; },
     clearTimeout: (id) => timers.delete(id),
     document: { querySelectorAll(selector) {
       if (!selector.includes('next-arrow')) return [];
-      return [{ getClientRects: () => [1], getAttribute: () => null, click() {
+      return [{ closest: () => null, getClientRects: () => [1], getAttribute: () => null, click() {
+        actions.push('click');
         if (switchWorks) current = String(Number(current) + 1);
       } }];
     } },
-    feed: () => ({ vid: current, element: current }),
+    feed: () => ({ vid: current, element: card }),
     chrome: { runtime: { onMessage: listener, async sendMessage(message) {
       if (message.type === 'STORE_MATCH') stored.push(message.item);
       return { ok: true };
@@ -61,6 +68,9 @@ function createScanner({ switchWorks = true } = {}) {
   return {
     send: (type, config) => command(listener, { type, config }),
     stored,
+    actions,
+    enableSwitch() { switchWorks = true; },
+    changeVideo(vid) { current = vid; },
     async advance(ms) {
       await flush();
       const end = now + ms;
@@ -103,12 +113,63 @@ test('stopping and immediately restarting does not revive the old scan', async (
   assert.deepEqual(scanner.stored.map(({ vid }) => vid), ['100', '100', '101']);
 });
 
-test('dispatching a next action without a new video stops with an explicit status', async () => {
+test('a stalled feed retries without storing duplicates and resumes when navigation works', async () => {
   const scanner = createScanner({ switchWorks: false });
-  await scanner.send('START', { num: 1, unit: 'hour', delaySeconds: 0 });
-  await scanner.advance(4000);
-  assert.equal((await scanner.send('STATUS')).status, '无法切换到下一条视频');
+  await scanner.send('START', { num: 1, unit: 'hour', delaySeconds: 3 });
+  await scanner.advance(8500);
+  assert.equal((await scanner.send('STATUS')).status, '等待下一条，自动重试中');
   assert.deepEqual(scanner.stored.map(({ vid }) => vid), ['100']);
+  scanner.enableSwitch();
+  await scanner.advance(1500);
+  assert.deepEqual(scanner.stored.map(({ vid }) => vid), ['100', '101']);
+  assert.equal((await scanner.send('STATUS')).status, '匹配中');
+});
+
+test('when the visible arrow does nothing the keyboard can still advance the feed', async () => {
+  const scanner = createScanner({ switchWorks: false, keyboardWorks: true });
+  await scanner.send('START', { num: 20, unit: 'minute', delaySeconds: 3 });
+  await scanner.advance(5500);
+  assert.deepEqual(scanner.actions, ['click', 'keydown', 'keyup']);
+  assert.deepEqual(scanner.stored.map(({ vid }) => vid), ['100', '101']);
+});
+
+test('position follows the visible card and recognizes a new detail ID on a reused element', () => {
+  let vid = '101';
+  const hidden = { getBoundingClientRect: () => ({ width: 0, height: 0 }) };
+  const item = {};
+  const active = {
+    getBoundingClientRect: () => ({ width: 400, height: 600, top: 10, bottom: 610 }),
+    getAttribute: () => null, closest: () => item,
+    querySelector: () => ({ getAttribute: () => vid }),
+  };
+  const run = load('content.js', {
+    window: { innerHeight: 800 },
+    document: { querySelector: () => hidden, querySelectorAll: () => [hidden, active] },
+    chrome: { runtime: { onMessage: event() } },
+  });
+  const position = run('getFeedPosition');
+  const before = position();
+  assert.equal(before.vid, '101');
+  vid = '102';
+  assert.equal(run('hasAdvanced')(before, position()), true);
+});
+
+test('a late slide change is collected during retry and stopping cancels all future navigation', async () => {
+  const scanner = createScanner({ switchWorks: false });
+  await scanner.send('START', { num: 20, unit: 'minute', delaySeconds: 3 });
+  await scanner.advance(8250);
+  scanner.changeVideo('110');
+  await scanner.advance(250);
+  assert.deepEqual(scanner.actions, ['click', 'keydown', 'keyup']);
+  assert.deepEqual(scanner.stored.map(({ vid }) => vid), ['100', '110']);
+  await scanner.advance(8500);
+  assert.equal((await scanner.send('STATUS')).status, '等待下一条，自动重试中');
+  await scanner.send('STOP');
+  const actions = scanner.actions.slice();
+  scanner.enableSwitch();
+  await scanner.advance(60000);
+  assert.deepEqual(scanner.actions, actions);
+  assert.equal((await scanner.send('STATUS')).status, '已停止');
 });
 
 function createWorker({ initial = [], playbackTabs = [], getMedia = () => null, fetch, followTabs = [] } = {}) {
