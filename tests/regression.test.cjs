@@ -172,7 +172,8 @@ test('a late slide change is collected during retry and stopping cancels all fut
   assert.equal((await scanner.send('STATUS')).status, '已停止');
 });
 
-function createWorker({ initial = [], playbackTabs = [], getMedia = () => null, fetch, followTabs = [] } = {}) {
+function createWorker({ initial = [], playbackTabs = [], getMedia = () => null, fetch, followTabs = [], connectNative,
+  completedDownload } = {}) {
   const events = { messages: event(), headers: event() };
   const downloads = [];
   const createdTabs = [];
@@ -186,7 +187,7 @@ function createWorker({ initial = [], playbackTabs = [], getMedia = () => null, 
   const local = { douyinPublish_matches: initial };
   const session = {};
   load('background.js', { setTimeout: queueMicrotask, fetch, AbortSignal, chrome: {
-    runtime: { onMessage: events.messages, async sendMessage() {}, getURL: () => popupUrl, getManifest: () => manifest },
+    runtime: { connectNative, onMessage: events.messages, async sendMessage() {}, getURL: () => popupUrl, getManifest: () => manifest },
     storage: { local: area(local), session: area(session) },
     webRequest: { onHeadersReceived: { addListener(fn, filter) {
       events.headers.addListener(fn);
@@ -195,6 +196,7 @@ function createWorker({ initial = [], playbackTabs = [], getMedia = () => null, 
     tabs: {
       async query(filter) {
         if (filter.url === `${origin}/follow*`) return followTabs;
+        if (filter.url.startsWith(origin + '/video/')) return playbackTabs.filter(tab => tab.url?.startsWith(filter.url.slice(0, -1)));
         assert.equal(filter.url, `${origin}/*`);
         return playbackTabs;
       },
@@ -202,11 +204,14 @@ function createWorker({ initial = [], playbackTabs = [], getMedia = () => null, 
       async create(options) { createdTabs.push(options); return { id: 50 }; },
       async remove(id) { removedTabs.push(id); },
     },
-    downloads: { async download(args) { downloads.push(args); return downloads.length; } },
+    downloads: { onChanged: event(), onErased: event(), async search() { return [completedDownload]; },
+      async download(args) { downloads.push(args); return downloads.length; } },
   } });
   return {
     store: (item) => command(events.messages, { type: 'STORE_MATCH', item }, { url: `${origin}/`, frameId: 0 }),
     popup: (type, item) => command(events.messages, { type, item }, { url: popupUrl }),
+    detail: (vid, id) => command(events.messages, { type: 'SEND_DETAIL_TO_TIKTOK', item: { vid } },
+      { url: origin + '/video/' + vid, frameId: 0, tab: { id, url: origin + '/video/' + vid } }),
     openFortunes: () => command(events.messages, { type: 'DISCOVER_LIVE_FORTUNES', reopen: true }, { url: popupUrl }),
     sweep: () => command(events.messages, { type: 'DISCOVER_LIVE_FORTUNES', sweep: true }, { url: popupUrl }),
     records: () => local.douyinPublish_matches,
@@ -231,6 +236,55 @@ test('overlapping writes preserve all videos and backfill legacy records in plac
   assert.deepEqual(worker.records().map((item) => item.vid), ['101', '102', '103']);
   await Promise.all([worker.popup('CLEAR_MATCHES'), worker.store({ vid: '104' })]);
   assert.deepEqual(worker.records().map((item) => item.vid), ['104']);
+});
+
+test('both TikTok buttons forward only the verified file for the selected post to the connector', async () => {
+  const vid = '7123456789012345678';
+  const url = 'blob:' + origin + '/2a478323-1913-4bcd-90be-e4abd0c7fa0a';
+  let file = { vid, url, width: 1440, height: 2560, size: 8192 };
+  let protocol = 2;
+  let acknowledgedSize = file.size;
+  const requests = [];
+  const jobs = [];
+  const filename = 'FreshDouyin/' + vid + '.mp4';
+  const worker = createWorker({
+    completedDownload: { filename, state: 'complete', fileSize: file.size },
+    connectNative() {
+      const onMessage = event();
+      return { onMessage, onDisconnect: event(), disconnect() {}, postMessage(message) {
+        if (message.op === 'send') jobs.push(message);
+        queueMicrotask(() => onMessage.emit(message.op === 'ping' ? { protocol } :
+          { accepted: true, size: acknowledgedSize }));
+      } };
+    },
+    getMedia(tab, message) {
+      requests.push([tab, message.type]);
+      if (message.type === 'PREPARE_STUDIO_FILE') {
+        assert.equal(message.vid, vid);
+        return file;
+      }
+      return { ok: true };
+    },
+  });
+  worker.observe({ url: 'https://cdn.douyinvod.com/preview.mp4?vid=' + vid });
+  for (const result of [await worker.popup('SEND_TO_TIKTOK', { vid }), await worker.detail(vid, 5)]) {
+    assert.deepEqual([result.ok, result.width, result.height], [true, 1440, 2560]);
+  }
+  assert.deepEqual(requests, [[50, 'STATUS'], [50, 'PREPARE_STUDIO_FILE'], [50, 'RELEASE_STUDIO_FILE'],
+    [5, 'PREPARE_STUDIO_FILE'], [5, 'RELEASE_STUDIO_FILE']]);
+  assert.deepEqual(worker.downloads.map(entry => entry.url), [url, url]);
+  assert.deepEqual(jobs.map(job => [job.vid, job.path, job.size]), [[vid, filename, '8192'], [vid, filename, '8192']]);
+  file = { error: '无法确认最高分辨率' };
+  assert.equal((await worker.popup('SEND_TO_TIKTOK', { vid })).ok, false);
+  assert.equal(jobs.length, 2);
+  assert.equal(worker.downloads.length, 2);
+  assert.deepEqual(worker.removedTabs, [50, 50]);
+  file = { vid, url, width: 1440, height: 2560, size: 8192 };
+  acknowledgedSize = 4096;
+  assert.match((await worker.detail(vid, 5)).error, /未确认完整接收/);
+  protocol = 1;
+  assert.match((await worker.detail(vid, 5)).error, /更新本机/);
+  assert.equal(jobs.length, 3);
 });
 
 test('downloads use a resource with the exact video ID and reject unrelated requests', async () => {
@@ -293,6 +347,27 @@ test('original video resolves the visible player while ignoring hidden video ele
   });
   assert.equal(run('getCurrentMedia')('302').urls[0], source);
   assert.equal(run('getCurrentMedia')('303'), null);
+});
+
+test('detail page matches its video ID even with a separate live preload player', () => {
+  let detailId = '302';
+  const box = () => ({ width: 640, height: 360 });
+  const preload = { getBoundingClientRect: box, closest: sel => sel.includes('LivePlayer') ? {} : null };
+  const detail = {
+    getBoundingClientRect: box,
+    closest: sel => sel.includes('player-container') ? { className: 'player video_' + detailId } : null,
+    currentSrc: 'https://v26-web.douyinvod.com/correct.mp4',
+    querySelectorAll: () => [],
+  };
+  const run = load('content.js', {
+    location: { href: origin + '/video/302', pathname: '/video/302' }, CustomEvent,
+    document: { querySelector: () => null, querySelectorAll: () => [preload, detail],
+      addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
+    chrome: { runtime: { onMessage: event() } }
+  });
+  assert.equal(run('getCurrentMedia')('302').urls[0], detail.currentSrc);
+  detailId = '999';
+  assert.equal(run('getCurrentMedia')('302'), null);
 });
 
 test('blob playback uses the response for the exact original video, without issuing a new request', async () => {

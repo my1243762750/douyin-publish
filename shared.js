@@ -85,3 +85,36 @@ function getMatchPublishedAt(item) {
   const minutesAgo = item.minutesAgo;
   return Number.isFinite(minutesAgo) && minutesAgo >= 0 ? matchedAt - minutesAgo * MINUTE_MS : null;
 }
+
+function waitForDownload(downloadId) {
+  return new Promise((resolve, reject) => {
+    const finish = (error, item) => {
+      chrome.downloads.onChanged.removeListener(onChanged);
+      chrome.downloads.onErased.removeListener(onErased);
+      if (error) reject(error);
+      else resolve(item);
+    };
+    const check = async () => {
+      try {
+        const [item] = await chrome.downloads.search({ id: downloadId });
+        if (!item) throw new Error('浏览器未找到下载任务');
+        if (item.state === 'interrupted') throw new Error(`下载中断（${item.error || '原因未知'}）`);
+        if (item.state === 'complete') {
+          if (/^(?:text\/|application\/json)/i.test(item.mime || '')) throw new Error('服务器返回的内容不是视频');
+          finish(null, item);
+        }
+      } catch (error) {
+        finish(error);
+      }
+    };
+    const onChanged = (delta) => {
+      if (delta.id === downloadId && delta.state?.current) check();
+    };
+    const onErased = (id) => {
+      if (id === downloadId) finish(new Error('浏览器已移除下载任务'));
+    };
+    chrome.downloads.onChanged.addListener(onChanged);
+    chrome.downloads.onErased.addListener(onErased);
+    check();
+  });
+}

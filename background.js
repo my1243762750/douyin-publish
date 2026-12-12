@@ -1,5 +1,6 @@
 importScripts('shared.js');
 importScripts('fortune.js');
+importScripts('tiktok-send.js');
 
 const MEDIA_CACHE_KEY = 'douyinPublish_media';
 const MEDIA_CACHE_LIMIT = 200;
@@ -116,14 +117,15 @@ async function requestMedia(tabId, vid) {
   const source = await chrome.tabs.sendMessage(tabId, { type: 'GET_CURRENT_MEDIA', vid }, { frameId: 0 })
     .catch(() => null);
   if (source?.vid !== vid || !Array.isArray(source.urls)) return null;
+  const urls = [];
   for (const candidate of source.urls) {
     const url = parseMediaUrl(candidate);
     if (!url) continue;
     const sourceId = getMediaVideoId(url);
     if (sourceId && sourceId !== vid) continue;
-    return { url: url.href, extension: getMediaExtension(null, url) };
+    urls.push(url);
   }
-  return null;
+  return urls.length ? { url: urls[0].href, extension: getMediaExtension(null, urls[0]), urls: urls.map(url => url.href) } : null;
 }
 
 async function loadMediaFromOriginal(vid) {
@@ -150,6 +152,45 @@ async function findMedia(vid) {
   return sources.find(Boolean) || await loadMediaFromOriginal(vid);
 }
 
+async function stageStudioVideo(item, sourceTabId) {
+  const vid = getMatchVideoId(item);
+  if (!vid) throw new Error('无法确认要上传的作品');
+  let temporary;
+  if (!Number.isInteger(sourceTabId)) {
+    const tabs = await chrome.tabs.query({ url: getVideoUrl(vid) + '*' });
+    sourceTabId = tabs.find(tab => getMatchVideoId({ url: tab.url }) === vid)?.id;
+    if (!Number.isInteger(sourceTabId)) {
+      temporary = await chrome.tabs.create({ url: getVideoUrl(vid), active: false });
+      sourceTabId = temporary.id;
+    }
+  }
+  const send = message => chrome.tabs.sendMessage(sourceTabId, message, { frameId: 0 });
+  let file;
+  try {
+    if (temporary) {
+      // Wait for the content script before starting the single potentially large transfer.
+      for (let attempt = 0; attempt < 24; attempt++) {
+        if ((await send({ type: 'STATUS' }).catch(() => null))?.ok) break;
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+    }
+    file = await send({ type: 'PREPARE_STUDIO_FILE', vid });
+    if (file?.error) throw new Error(file.error);
+    if (file?.vid !== vid || !file.url?.startsWith('blob:' + DOUYIN_ORIGIN + '/') ||
+        !(file.width > 0 && file.height > 0 && file.size > 0)) {
+      throw new Error('无法核对上传文件的作品和分辨率，请刷新原视频页面后重试');
+    }
+    const downloadId = await chrome.downloads.download({ url: file.url, filename: `FreshDouyin/${vid}.mp4`,
+      saveAs: false, conflictAction: 'uniquify' });
+    const completed = await waitForDownload(downloadId);
+    if (completed.fileSize > 0 && completed.fileSize !== file.size) throw new Error('上传文件保存不完整');
+    return { ...completed, blobId: file.url.split('/').pop(), expectedSize: file.size, width: file.width, height: file.height };
+  } finally {
+    if (file?.url?.startsWith('blob:' + DOUYIN_ORIGIN + '/')) await send({ type: 'RELEASE_STUDIO_FILE', url: file.url }).catch(() => {});
+    if (temporary) await chrome.tabs.remove(temporary.id).catch(() => {});
+  }
+}
+
 async function startDownload(item) {
   const vid = getMatchVideoId(item);
   if (!vid) throw new Error('这条记录缺少视频 ID，无法确认下载对象');
@@ -168,6 +209,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   let operation;
   if (message?.type === 'STORE_MATCH' && sender.frameId === 0 && getDouyinUrl(sender.url)) {
     operation = writeMatches((matches) => storeMatch(matches, message.item));
+  } else if (message?.type === 'SEND_DETAIL_TO_TIKTOK' && sender.frameId === 0 &&
+    getDouyinUrl(sender.url) && getMatchVideoId({ url: sender.tab?.url }) === message.item?.vid) {
+    operation = sendToTikTok(message.item, sender.tab.id);
   } else if (sender.url === chrome.runtime.getURL('popup.html')) {
     switch (message?.type) {
       case 'DISCOVER_LIVE_FORTUNES':
@@ -188,6 +232,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         break;
       case 'DOWNLOAD_MATCH':
         operation = startDownload(message.item);
+        break;
+      case 'SEND_TO_TIKTOK':
+        operation = sendToTikTok(message.item);
         break;
     }
   }

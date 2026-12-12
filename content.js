@@ -169,9 +169,13 @@ function getCurrentMedia(vid) {
   } else if (!root && onOriginalPage) {
     const players = Array.from(document.querySelectorAll('video')).filter((player) => {
       const bounds = player.getBoundingClientRect();
-      return bounds.width > 0 && bounds.height > 0;
+      return bounds.width > 0 && bounds.height > 0 &&
+        !player.closest?.('.LivePlayer_PreCreatePlayer, [hidden], [aria-hidden="true"]');
     });
-    if (players.length === 1) [video] = players;
+    const detailId = player => player.closest?.('[data-e2e="player-container"]')
+      ?.className.match(/(?:^|\s)video_(\d+)(?=\s|$)/)?.[1];
+    video = players.find(player => detailId(player) === vid);
+    if (!video && players.length === 1 && !detailId(players[0])) [video] = players;
   }
   if (!video && !onOriginalPage) return null;
 
@@ -426,8 +430,32 @@ function findLiveFortuneRooms() {
   return { ok: true, rooms: [...rooms.values()] };
 }
 
+const studioObjectUrls = new Set();
+
+async function prepareStudioFile(vid) {
+  const [{ studioSource }, { downloadDouyinMp4, inspectStudioFile }] = await Promise.all([
+    import(chrome.runtime.getURL('studio-media/media.js')),
+    import(chrome.runtime.getURL('studio-media/download.js')),
+  ]);
+  const source = await studioSource(vid);
+  let target = source.resolution;
+  let pixels = source.pixels;
+  const blob = await downloadDouyinMp4(source, { onQuality: (edge, area) => { target = edge; pixels = area; } });
+  const dimensions = await inspectStudioFile(blob, target, pixels);
+  const url = URL.createObjectURL(blob);
+  studioObjectUrls.add(url);
+  return { vid, url, size: blob.size, ...dimensions };
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
   switch (message?.type) {
+    case 'PREPARE_STUDIO_FILE':
+      prepareStudioFile(message.vid).then(respond, error => respond({ error: error.message }));
+      return true;
+    case 'RELEASE_STUDIO_FILE':
+      if (studioObjectUrls.delete(message.url)) URL.revokeObjectURL(message.url);
+      respond({ ok: true });
+      return;
     case 'FIND_LIVE_FORTUNE_ROOMS':
       respond(findLiveFortuneRooms());
       return;

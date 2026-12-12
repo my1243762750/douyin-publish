@@ -5,6 +5,7 @@ function setStatus(text) {
 
 const SORT_KEY = 'douyinPublish_sortKey';
 const downloadStates = new Map();
+const studioStates = new Map();
 let matches = [];
 
 function getResultLink(item) {
@@ -65,12 +66,24 @@ function renderList(items) {
       <div class="line"><span class="label">匹配已过：</span><span class="content">${elapsed}</span></div>
       <div class="line"><span class="label">受欢迎指数：</span><span class="content popularity">${Number.isFinite(popularity) ? popularity.toFixed(2) : '—'}</span><span class="stars">${generateStars(popularity)}</span></div>
       <div class="download-feedback" role="status"></div>
+      <div class="studio-row"><button type="button" class="studio-send">传到 TikTok</button><span role="status"></span></div>
     `;
     list.appendChild(li);
 
     const download = li.querySelector('.download');
     const vid = getMatchVideoId(it);
     const key = vid || it.id || `${it.url}:${it.timestamp}`;
+    const studioButton = li.querySelector('.studio-send');
+    const studioFeedback = li.querySelector('.studio-row span');
+    studioButton.disabled = !vid;
+    studioFeedback.textContent = studioStates.get('studio-' + vid) || '';
+    studioButton.addEventListener('click', async () => {
+      studioButton.disabled = true;
+      studioFeedback.textContent = '正在连接…';
+      try { await backgroundRequest('SEND_TO_TIKTOK', it); }
+      catch (error) { studioFeedback.textContent = error.message; }
+      finally { studioButton.disabled = false; }
+    });
     const task = downloadStates.get(key);
     if (task) {
       download.disabled = task.state === 'pending';
@@ -297,39 +310,6 @@ async function copyAuthor(author, button) {
   setTimeout(() => { button.innerHTML = originalIcon; }, 1200);
 }
 
-function waitForDownload(downloadId) {
-  return new Promise((resolve, reject) => {
-    const finish = (error) => {
-      chrome.downloads.onChanged.removeListener(onChanged);
-      chrome.downloads.onErased.removeListener(onErased);
-      if (error) reject(error);
-      else resolve();
-    };
-    const check = async () => {
-      try {
-        const [item] = await chrome.downloads.search({ id: downloadId });
-        if (!item) throw new Error('浏览器未找到下载任务');
-        if (item.state === 'interrupted') throw new Error(`下载中断（${item.error || '原因未知'}）`);
-        if (item.state === 'complete') {
-          if (/^(?:text\/|application\/json)/i.test(item.mime || '')) throw new Error('服务器返回的内容不是视频');
-          finish();
-        }
-      } catch (error) {
-        finish(error);
-      }
-    };
-    const onChanged = (delta) => {
-      if (delta.id === downloadId && delta.state?.current) check();
-    };
-    const onErased = (id) => {
-      if (id === downloadId) finish(new Error('浏览器已移除下载任务'));
-    };
-    chrome.downloads.onChanged.addListener(onChanged);
-    chrome.downloads.onErased.addListener(onErased);
-    check();
-  });
-}
-
 async function downloadMatch(item, key) {
   if (downloadStates.get(key)?.state === 'pending') return;
   downloadStates.set(key, { state: 'pending', message: '正在下载' });
@@ -474,6 +454,16 @@ function restoreSettings(saved) {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'session') return;
+    for (const [key, entry] of Object.entries(changes)) {
+      if (key.startsWith('studio-')) studioStates.set(key, entry.newValue);
+    }
+    if (Object.keys(changes).some(key => key.startsWith('studio-'))) renderMatches();
+  });
+  for (const [key, value] of Object.entries(await chrome.storage.session.get(null))) {
+    if (key.startsWith('studio-')) studioStates.set(key, value);
+  }
   const sortSelect = document.getElementById('sortSelect');
   document.getElementById('findFortuneBtn').addEventListener('click', () => {
     document.getElementById('fortuneDialog').showModal();

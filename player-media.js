@@ -1,73 +1,151 @@
-// Read only the video details the player already requests on the original video page.
 (() => {
-  const detailPath = '/aweme/v1/web/aweme/detail/';
-  const getPageId = () => location.pathname.match(/^\/video\/(\d+)\/?$/)?.[1];
-  let media;
+    const videos = new Map();
+    const originalFetch = window.fetch;
+    const detailRequests = new Map();
 
-  function getRequestedId(input, method = 'GET') {
-    if (String(method).toUpperCase() !== 'GET') return null;
-    try {
-      const url = new URL(input?.url || input, location.href);
-      if (url.origin !== location.origin || url.pathname !== detailPath) return null;
-      const vid = url.searchParams.get('aweme_id');
-      return vid && vid === getPageId() ? vid : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function rememberMedia(vid, data) {
-    const detail = data?.aweme_detail || data?.awemeDetail;
-    if (vid !== getPageId() || (detail?.aweme_id ?? detail?.awemeId) !== vid || !detail.video) return;
-
-    const video = detail.video;
-    const addresses = [video.play_addr, video.playAddr, video.play_addr_h264, video.download_addr, video.downloadAddr];
-    const urls = addresses.flatMap((address) => address?.url_list || address?.urlList || [])
-      .filter((url) => typeof url === 'string' && url.startsWith('https://'));
-    if (urls.length) media = { vid, urls: [...new Set(urls)] };
-  }
-
-  document.addEventListener('freshdouyin:request-media', (event) => {
-    if (event.detail !== getPageId() || media?.vid !== event.detail) return;
-    document.dispatchEvent(new CustomEvent('freshdouyin:media', { detail: media }));
-  });
-
-  const fetch = window.fetch;
-  window.fetch = function (input, options) {
-    const result = fetch.apply(this, arguments);
-    const vid = getRequestedId(input, options?.method || input?.method);
-    if (vid) {
-      result.then(async (response) => {
-        if (response.ok) rememberMedia(vid, await response.clone().json());
-      }).catch(() => {});
-    }
-    return result;
-  };
-
-  const xhr = XMLHttpRequest.prototype;
-  const open = xhr.open;
-  const send = xhr.send;
-  const requests = new WeakMap();
-  xhr.open = function (method, url) {
-    const result = open.apply(this, arguments);
-    requests.set(this, { vid: getRequestedId(url, method) });
-    return result;
-  };
-  xhr.send = function () {
-    const request = requests.get(this);
-    if (request?.vid) {
-      this.addEventListener('load', () => {
-        if (requests.get(this) !== request || this.status < 200 || this.status >= 300) return;
-        try {
-          if (this.responseType === 'json') rememberMedia(request.vid, this.response);
-          else if (!this.responseType || this.responseType === 'text') {
-            rememberMedia(request.vid, JSON.parse(this.responseText));
-          }
-        } catch {
-          // A response without video details should leave the player unaffected.
+    function collect(data, requestedId = null) {
+        const pending = [data];
+        let remaining = 16000;
+        while (pending.length && remaining-- > 0) {
+            const item = pending.pop();
+            if (!item || typeof item !== 'object') continue;
+            const id = [item.aweme_id, item.awemeId, item.aweme_id_str, item.awemeIdStr]
+                .find(value => typeof value === 'string' && /^\d{1,24}$/.test(value));
+            const video = item.video;
+            if (id && video && (!requestedId || requestedId === id)) {
+                const fields = [
+                    'bit_rate', 'bitRate', 'bitrateInfo', 'bitRateList', 'play_addr', 'playAddr',
+                    'play_addr_h264', 'playAddrH264', 'play_addr_h265', 'playAddrH265',
+                    'download_addr', 'downloadAddr',
+                    'bit_rate_audio', 'bitRateAudio', 'bitrateAudioInfo', 'audio_addr', 'audioAddr',
+                    'hls', 'hls_url', 'hlsUrl', 'dash', 'dash_url', 'dashUrl',
+                ];
+                const metadata = Object.fromEntries(fields.filter(key => video[key]).map(key => [key, video[key]]));
+                if (Object.keys(metadata).length) {
+                    const previous = videos.get(id) || [];
+                    const signature = JSON.stringify(metadata);
+                    const snapshots = [metadata, ...previous.filter(value => JSON.stringify(value) !== signature)];
+                    videos.delete(id);
+                    videos.set(id, snapshots.slice(0, 3));
+                    if (videos.size > 150) videos.delete(videos.keys().next().value);
+                }
+                continue;
+            }
+            for (const value of Object.values(item)) {
+                if (value && typeof value === 'object') pending.push(value);
+            }
         }
-      }, { once: true });
     }
-    return send.apply(this, arguments);
-  };
+
+    function videoRequest(input) {
+        try {
+            const url = new URL(input?.url ?? input, location.href);
+            if (url.origin !== location.origin || !/^\/aweme\/v\d+\/web\//.test(url.pathname)) return null;
+            if (url.pathname.endsWith('/aweme/detail/')) {
+                const id = url.searchParams.get('aweme_id');
+                return /^\d{1,24}$/.test(id || '') ? { id } : null;
+            }
+            return /(?:feed|aweme\/post|follow)\//.test(url.pathname) ? { id: null } : null;
+        } catch {
+            return false;
+        }
+    }
+
+    // Use the same feed and detail responses the page uses to populate its player.
+    window.fetch = function(input) {
+        const result = originalFetch.apply(this, arguments);
+        const request = videoRequest(input);
+        if (request) {
+            result.then(response => {
+                if (response.ok) return response.clone().json().then(data => collect(data, request.id));
+            }).catch(() => {});
+        }
+        return result;
+    };
+
+    const originalOpen = XMLHttpRequest.prototype.open;
+    const originalSend = XMLHttpRequest.prototype.send;
+    const videoRequests = new WeakMap();
+    XMLHttpRequest.prototype.open = function(method, url) {
+        videoRequests.set(this, videoRequest(url));
+        return originalOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function() {
+        const request = videoRequests.get(this);
+        if (request) {
+            this.addEventListener('load', () => {
+                try {
+                    if (videoRequests.get(this) === request && this.status >= 200 && this.status < 300) {
+                        collect(this.responseType === 'json' ? this.response : JSON.parse(this.responseText), request.id);
+                    }
+                } catch { /* Non-JSON responses do not describe video renditions. */ }
+            }, { once: true });
+        }
+        return originalSend.apply(this, arguments);
+    };
+
+    let readInitialData = false;
+    function collectInitialData() {
+        if (readInitialData) return;
+        readInitialData = true;
+        const renderData = document.getElementById('RENDER_DATA')?.textContent;
+        if (renderData) {
+            try {
+                collect(JSON.parse(renderData.startsWith('%') ? decodeURIComponent(renderData) : renderData));
+            } catch { /* Some routes load all data from the API. */ }
+        }
+        if (window._ROUTER_DATA?.loaderData) collect(window._ROUTER_DATA.loaderData);
+    }
+
+    function readDetail(id) {
+        if (!detailRequests.has(id)) {
+            const params = new URLSearchParams({
+                aweme_id: id,
+                aid: '6383',
+                device_platform: 'webapp',
+                channel: 'channel_pc_web',
+                request_source: '600',
+                origin_type: 'video_page',
+            });
+            // Use the page's fetch here so the site's own request handling still applies.
+            const request = (async () => {
+                const response = await window.fetch('/aweme/v1/web/aweme/detail/?' + params, {
+                    credentials: 'same-origin',
+                    signal: AbortSignal.timeout(4000),
+                });
+                if (response.ok) collect(await response.json(), id);
+            })().catch(() => {}).finally(() => detailRequests.delete(id));
+            detailRequests.set(id, request);
+        }
+        return detailRequests.get(id);
+    }
+
+    // Existing single-file download path is passive; only Studio requests the full quality ladder.
+    document.addEventListener('freshdouyin:request-media', ({ detail: id }) => {
+        if (location.pathname.match(/^\/video\/(\d+)\/?$/)?.[1] !== id) return;
+        const urls = (videos.get(id) || []).flatMap(video =>
+            [video.play_addr, video.playAddr, video.play_addr_h264, video.download_addr, video.downloadAddr]
+                .flatMap(address => address?.url_list || address?.urlList || []))
+            .filter(value => typeof value === 'string' && value.startsWith('https://'));
+        if (urls.length) document.dispatchEvent(new CustomEvent('freshdouyin:media', { detail: { vid: id, urls } }));
+    });
+
+    document.addEventListener('freshdouyin:quality-request', async event => {
+        const node = event.target;
+        const id = node.getAttribute?.('data-freshdouyin-quality-id');
+        if (!id || !/^\d{1,24}$/.test(id)) return;
+        const pageId = location.pathname.match(/^\/video\/(\d+)\/?$/)?.[1] ||
+            document.querySelector('[data-e2e="feed-active-video"]')?.getAttribute('data-e2e-vid');
+        if (pageId !== id) return;
+        collectInitialData();
+        const requestDetail = node.hasAttribute('data-freshdouyin-quality-refresh') ||
+            !videos.get(id)?.some(video => [video.bit_rate, video.bitRate, video.bitrateInfo, video.bitRateList]
+                .some(list => Array.isArray(list) && list.length));
+        if (requestDetail) {
+            await readDetail(id);
+        }
+        if (!node.isConnected) return;
+        node.textContent = JSON.stringify({ id, videos: videos.get(id) || [], detailRequested: requestDetail });
+        node.dispatchEvent(new Event('freshdouyin:quality-response'));
+    });
 })();

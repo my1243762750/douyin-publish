@@ -428,6 +428,10 @@ ul#resultList::-webkit-scrollbar-thumb:hover {
   border-color: #9333ea;
 }
 
+.studio-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.studio-row span { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.studio-send { flex: none; padding: 4px 9px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel); color: var(--accent); cursor: pointer; }
+
 .action-btn.remove:hover {
   background: var(--danger);
   color: #ffffff;
